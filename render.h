@@ -1,0 +1,196 @@
+#pragma once
+#define COBJMACROS
+#include <d3d11.h>
+#include "document.h"
+#include "build/vs.h"
+#include "build/ps.h"
+
+typedef struct {
+	float x, y, w, h, u, v;
+	UINT color;
+} Quad;
+
+static struct {
+	ID3D11Device *device;
+	ID3D11DeviceContext *ctx;
+	IDXGISwapChain *swap;
+	ID3D11RenderTargetView *target;
+	ID3D11Texture2D *atlas;
+	ID3D11Buffer *instances;
+	HDC dc;
+	HFONT font;
+	HBITMAP bitmap;
+	void *pixels;
+	UINT keys[1024];
+	int cw, ch, width, height, used;
+	HRESULT frame_error;
+	Quad batch[4096];
+} gpu;
+
+#define check(call) do { gpu.frame_error = (call); if (FAILED(gpu.frame_error)) return FALSE; } while (0)
+
+static BOOL init_renderer(HWND window)
+{
+	DXGI_SWAP_CHAIN_DESC desc = {
+		.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM,
+		.SampleDesc.Count = 1, .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
+		.BufferCount = 2, .OutputWindow = window, .Windowed = TRUE,
+		.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD
+	};
+	D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+	HRESULT result = D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
+		0, &level, 1, D3D11_SDK_VERSION, &desc, &gpu.swap, &gpu.device, NULL, &gpu.ctx);
+	if (FAILED(result))
+		check(D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_WARP, NULL,
+			0, &level, 1, D3D11_SDK_VERSION, &desc, &gpu.swap, &gpu.device, NULL, &gpu.ctx));
+
+	ID3D11Device *dev = gpu.device;
+	ID3D11DeviceContext *ctx = gpu.ctx;
+	ID3D11VertexShader *vs;
+	ID3D11PixelShader *ps;
+	check(ID3D11Device_CreateVertexShader(dev, vs_code, sizeof(vs_code), NULL, &vs));
+	ID3D11DeviceContext_VSSetShader(ctx, vs, NULL, 0);
+	ID3D11VertexShader_Release(vs);
+	check(ID3D11Device_CreatePixelShader(dev, ps_code, sizeof(ps_code), NULL, &ps));
+	ID3D11DeviceContext_PSSetShader(ctx, ps, NULL, 0);
+	ID3D11PixelShader_Release(ps);
+
+	D3D11_INPUT_ELEMENT_DESC elements[] = {
+		{"RECT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_INSTANCE_DATA,1},
+		{"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,16,D3D11_INPUT_PER_INSTANCE_DATA,1},
+		{"COLOR",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,24,D3D11_INPUT_PER_INSTANCE_DATA,1}
+	};
+	ID3D11InputLayout *layout;
+	check(ID3D11Device_CreateInputLayout(dev, elements, 3, vs_code, sizeof(vs_code), &layout));
+	ID3D11DeviceContext_IASetInputLayout(ctx, layout);
+	ID3D11InputLayout_Release(layout);
+	ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+	D3D11_BUFFER_DESC buffer = {.ByteWidth = sizeof(gpu.batch), .Usage = D3D11_USAGE_DYNAMIC,
+		.BindFlags = D3D11_BIND_VERTEX_BUFFER, .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
+	check(ID3D11Device_CreateBuffer(dev, &buffer, NULL, &gpu.instances));
+	UINT stride = sizeof(Quad), offset = 0;
+	ID3D11DeviceContext_IASetVertexBuffers(ctx, 0, 1, &gpu.instances, &stride, &offset);
+
+	D3D11_BLEND_DESC blend = {.RenderTarget[0] = {
+		TRUE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD,
+		D3D11_BLEND_ZERO, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL}};
+	ID3D11BlendState *state;
+	check(ID3D11Device_CreateBlendState(dev, &blend, &state));
+	ID3D11DeviceContext_OMSetBlendState(ctx, state, NULL, UINT_MAX);
+	ID3D11BlendState_Release(state);
+	D3D11_SAMPLER_DESC sampler = {.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+		.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+		.ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxAnisotropy = 1};
+	ID3D11SamplerState *point;
+	check(ID3D11Device_CreateSamplerState(dev, &sampler, &point));
+	ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &point);
+	ID3D11SamplerState_Release(point);
+
+	gpu.dc = CreateCompatibleDC(NULL);
+	gpu.font = CreateFontW(-MulDiv(13, GetDpiForWindow(window), 72), 0, 0, 0,
+		FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,
+		FIXED_PITCH, L"Consolas");
+	if (!gpu.dc || !gpu.font) return FALSE;
+	SelectObject(gpu.dc, gpu.font);
+	TEXTMETRICW metrics;
+	if (!GetTextMetricsW(gpu.dc, &metrics)) return FALSE;
+	gpu.cw = metrics.tmAveCharWidth;
+	gpu.ch = metrics.tmHeight + 2;
+	BITMAPINFO info = {.bmiHeader = {sizeof(BITMAPINFOHEADER), gpu.cw, -gpu.ch, 1, 32, BI_RGB}};
+	gpu.bitmap = CreateDIBSection(gpu.dc, &info, DIB_RGB_COLORS, &gpu.pixels, NULL, 0);
+	if (!gpu.bitmap) return FALSE;
+	SelectObject(gpu.dc, gpu.bitmap);
+	SetTextColor(gpu.dc, RGB(255,255,255));
+	SetBkColor(gpu.dc, 0);
+	D3D11_TEXTURE2D_DESC tex = {
+		.Width = 32*gpu.cw, .Height = 32*gpu.ch, .MipLevels = 1, .ArraySize = 1,
+		.Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc.Count = 1,
+		.BindFlags = D3D11_BIND_SHADER_RESOURCE
+	};
+	check(ID3D11Device_CreateTexture2D(dev, &tex, NULL, &gpu.atlas));
+	ID3D11ShaderResourceView *view;
+	check(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource*)gpu.atlas, NULL, &view));
+	ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &view);
+	ID3D11ShaderResourceView_Release(view);
+	return TRUE;
+}
+
+static BOOL begin_frame(int width, int height)
+{
+	gpu.frame_error = S_OK;
+	ID3D11DeviceContext *ctx = gpu.ctx;
+	if (width != gpu.width || height != gpu.height || !gpu.target) {
+		ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+		if (gpu.target) ID3D11RenderTargetView_Release(gpu.target);
+		gpu.target = NULL;
+		check(IDXGISwapChain_ResizeBuffers(gpu.swap, 0, width, height, DXGI_FORMAT_UNKNOWN, 0));
+		ID3D11Texture2D *back;
+		check(IDXGISwapChain_GetBuffer(gpu.swap, 0, &IID_ID3D11Texture2D, (void**)&back));
+		HRESULT hr = ID3D11Device_CreateRenderTargetView(gpu.device, (ID3D11Resource*)back,
+			NULL, &gpu.target);
+		ID3D11Texture2D_Release(back);
+		check(hr);
+		D3D11_VIEWPORT viewport = {0, 0, (float)width, (float)height, 0, 1};
+		ID3D11DeviceContext_RSSetViewports(ctx, 1, &viewport);
+		gpu.width = width;
+		gpu.height = height;
+	}
+	const float background[] = {0.075f, 0.086f, 0.11f, 1};
+	ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &gpu.target, NULL);
+	ID3D11DeviceContext_ClearRenderTargetView(ctx, gpu.target, background);
+	return TRUE;
+}
+#undef check
+
+static void flush_batch(void)
+{
+	if (!gpu.used || FAILED(gpu.frame_error)) {
+		gpu.used = 0;
+		return;
+	}
+	D3D11_MAPPED_SUBRESOURCE map;
+	ID3D11Resource *buffer = (ID3D11Resource*)gpu.instances;
+	gpu.frame_error = ID3D11DeviceContext_Map(gpu.ctx, buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &map);
+	if (SUCCEEDED(gpu.frame_error)) {
+		memcpy(map.pData, gpu.batch, gpu.used*sizeof(Quad));
+		ID3D11DeviceContext_Unmap(gpu.ctx, buffer, 0);
+		ID3D11DeviceContext_DrawInstanced(gpu.ctx, 4, gpu.used, 0, 0);
+	}
+	gpu.used = 0;
+}
+
+// Slot zero is a white mask for selection rectangles and the caret.
+static void draw_quad(int x, int y, int w, int h, UINT color, UINT key)
+{
+	UINT slot = key ? 1 + key % 1023 : 0;
+	if (gpu.used == _countof(gpu.batch)) flush_batch();
+	if (gpu.keys[slot] != key+1) {
+		if (gpu.keys[slot]) flush_batch(); // submit before overwriting a cached glyph
+		RECT bounds = {0, 0, gpu.cw, gpu.ch};
+		wchar_t chars[] = {(wchar_t)key, (wchar_t)(key >> 16)};
+		if (key) ExtTextOutW(gpu.dc, 0, 1, ETO_OPAQUE, &bounds, chars, chars[1] ? 2 : 1, NULL);
+		else PatBlt(gpu.dc, 0, 0, gpu.cw, gpu.ch, WHITENESS);
+		GdiFlush();
+		UINT left = slot%32*gpu.cw, top = slot/32*gpu.ch;
+		D3D11_BOX box = {left, top, 0, left+gpu.cw, top+gpu.ch, 1};
+		ID3D11DeviceContext_UpdateSubresource(gpu.ctx, (ID3D11Resource*)gpu.atlas, 0,
+			&box, gpu.pixels, gpu.cw*4, 0);
+		gpu.keys[slot] = key+1;
+	}
+	gpu.batch[gpu.used++] = (Quad){
+		2.0f*x/gpu.width-1, 1-2.0f*y/gpu.height, 2.0f*w/gpu.width, -2.0f*h/gpu.height,
+		(slot%32)/32.0f, (slot/32)/32.0f, color};
+}
+
+static void shutdown_renderer(void)
+{
+	if (gpu.dc) DeleteDC(gpu.dc);
+	if (gpu.bitmap) DeleteObject(gpu.bitmap);
+	if (gpu.font) DeleteObject(gpu.font);
+	if (gpu.target) ID3D11RenderTargetView_Release(gpu.target);
+	if (gpu.instances) ID3D11Buffer_Release(gpu.instances);
+	if (gpu.atlas) ID3D11Texture2D_Release(gpu.atlas);
+	if (gpu.swap) IDXGISwapChain_Release(gpu.swap);
+	if (gpu.ctx) ID3D11DeviceContext_Release(gpu.ctx);
+	if (gpu.device) ID3D11Device_Release(gpu.device);
+}

@@ -1,0 +1,20 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+if not defined VSCMD_VER (
+	for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+)
+if not exist build mkdir build
+for %%s in (vs ps) do (
+	fxc /nologo /T %%s_5_0 /E %%s /Vn %%s_code /Fh build\%%s.h text.hlsl || exit /b 1
+)
+rc /nologo /fo build\tkeditor.res tkeditor.rc || exit /b 1
+cl /nologo /std:c17 /utf-8 /O2 /W4 /DUNICODE /D_UNICODE /Fo:build\tkeditor.obj /Fe:build\tkeditor.exe tkeditor.c build\tkeditor.res user32.lib gdi32.lib comdlg32.lib d3d11.lib dxguid.lib /link /SUBSYSTEM:WINDOWS || exit /b 1
+if /i "%1"=="test" (
+	cl /nologo /std:c17 /utf-8 /O2 /W4 /DUNICODE /D_UNICODE /Fo:build\tests.obj /Fe:build\tests.exe tests.c user32.lib gdi32.lib comdlg32.lib d3d11.lib dxguid.lib /link /SUBSYSTEM:CONSOLE || exit /b 1
+	build\tests.exe || exit /b 1
+)
+copy /y build\tkeditor.exe tkeditor.exe >nul || exit /b 1
+if not exist .tkeditor (
+	copy .tkeditor.example .tkeditor >nul || exit /b 1
+)

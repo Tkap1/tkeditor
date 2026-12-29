@@ -1,0 +1,178 @@
+#pragma once
+#include "document.h"
+
+typedef BY_HANDLE_FILE_INFORMATION FileVersion;
+
+static CommentStyle comment_style(const wchar_t *path)
+{
+	static const wchar_t *const hash[] = {
+		L".py", L".pyw", L".pyi", L".rb", L".pl", L".pm", L".r", L".jl",
+		L".sh", L".bash", L".zsh", L".fish", L".ps1", L".psm1", L".psd1",
+		L".yaml", L".yml", L".toml", L".conf", L".env", L".cmake", L".mk",
+		L".gd", L".tcl", L".tf", L".hcl", L".ex", L".exs"
+	};
+	const wchar_t *name = path;
+	for (const wchar_t *p = path; *p; ++p)
+		if (*p == '\\' || *p == '/') name = p+1;
+	if (!_wcsicmp(name,L".tkeditor") || !_wcsicmp(name,L".tkeditor.example") ||
+		!_wcsicmp(name,L"Makefile") || !_wcsicmp(name,L"CMakeLists.txt") ||
+		!_wcsicmp(name,L"Dockerfile") || !_wcsicmp(name,L".gitignore")) return hash_comments;
+	const wchar_t *ext = wcsrchr(name,'.');
+	if (!ext) return slash_comments;
+	if (!_wcsicmp(ext,L".sql")) return sql_comments;
+	if (!_wcsicmp(ext,L".lua") || !_wcsicmp(ext,L".hs")) return dash_comments;
+	for (int i = 0; i < (int)_countof(hash); ++i)
+		if (!_wcsicmp(ext,hash[i])) return hash_comments;
+	return slash_comments;
+}
+
+static BOOL same_version(const FileVersion *a, const FileVersion *b)
+{
+	return a->dwVolumeSerialNumber == b->dwVolumeSerialNumber &&
+		a->nFileIndexHigh == b->nFileIndexHigh && a->nFileIndexLow == b->nFileIndexLow &&
+		a->nFileSizeHigh == b->nFileSizeHigh && a->nFileSizeLow == b->nFileSizeLow &&
+		!CompareFileTime(&a->ftLastWriteTime, &b->ftLastWriteTime);
+}
+
+static DWORD file_version(const wchar_t *path, FileVersion *version)
+{
+	HANDLE f = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE |
+		FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	if (f == INVALID_HANDLE_VALUE) return GetLastError();
+	DWORD error = GetFileInformationByHandle(f, version) ? 0 : GetLastError();
+	CloseHandle(f);
+	return error;
+}
+
+// Capture the version from the same handle as the text, even if the path is replaced later.
+static DWORD load_version(Document *d, const wchar_t *path, FileVersion *version)
+{
+	HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (f == INVALID_HANDLE_VALUE) return GetLastError();
+	LARGE_INTEGER size;
+	DWORD error = ERROR_SUCCESS, got;
+	char *bytes = NULL;
+	wchar_t *text = NULL;
+	if (!GetFileSizeEx(f, &size)) { error = GetLastError(); goto done; }
+	if (size.QuadPart > 3LL*max_units+3) { error = ERROR_FILE_TOO_LARGE; goto done; }
+	DWORD n = size.LowPart;
+	// Reject binary files before allocating or reading a large payload.
+	char prefix[4096];
+	DWORD head = min(n,sizeof(prefix));
+	if (!ReadFile(f, prefix, head, &got, NULL)) { error = GetLastError(); goto done; }
+	if (got != head) { error = ERROR_READ_FAULT; goto done; }
+	if (memchr(prefix, 0, head)) { error = ERROR_NO_UNICODE_TRANSLATION; goto done; }
+	bytes = malloc(n+1);
+	if (!bytes) { error = ERROR_OUTOFMEMORY; goto done; }
+	memcpy(bytes,prefix,head);
+	if (n > head) {
+		if (!ReadFile(f, bytes+head, n-head, &got, NULL)) { error = GetLastError(); goto done; }
+		if (got != n-head) { error = ERROR_READ_FAULT; goto done; }
+		if (memchr(bytes+head, 0, n-head)) { error = ERROR_NO_UNICODE_TRANSLATION; goto done; }
+	}
+	BOOL bom = n >= 3 && !memcmp(bytes, "\xef\xbb\xbf", 3);
+	const char *body = bytes + (bom ? 3 : 0);
+	n -= bom ? 3 : 0;
+	UINT encoding = CP_UTF8;
+	int len = n ? MultiByteToWideChar(encoding, MB_ERR_INVALID_CHARS, body, n, NULL, 0) : 0;
+	// Older Windows headers often use a single byte for the copyright sign.
+	// Only fall back for unmarked text, never for a malformed UTF-8 BOM file.
+	if (n && !len && !bom && GetLastError() == ERROR_NO_UNICODE_TRANSLATION) {
+		for (DWORD i = 0; i < n; ++i) {
+			BYTE c = (BYTE)body[i];
+			if (c < 32 && c != '\t' && c != '\n' && c != '\r' && c != '\f') {
+				error = ERROR_INVALID_DATA;
+				goto done;
+			}
+		}
+		encoding = 1252;
+		len = MultiByteToWideChar(encoding, MB_ERR_INVALID_CHARS, body, n, NULL, 0);
+	}
+	if (len > max_units) { error = ERROR_FILE_TOO_LARGE; goto done; }
+	if (n && !len) { error = ERROR_NO_UNICODE_TRANSLATION; goto done; }
+	text = malloc((len+1)*sizeof(*text));
+	if (!text) { error = ERROR_OUTOFMEMORY; goto done; }
+	if (len && !MultiByteToWideChar(encoding, MB_ERR_INVALID_CHARS, body, n, text, len)) {
+		error = GetLastError();
+		goto done;
+	}
+	text[len] = 0;
+	free(bytes);
+	bytes = NULL;
+	for (int i = 0; i < len; ++i)
+		if (text[i] == '\r' && text[i+1] != '\n') { error = ERROR_INVALID_DATA; goto done; }
+	Document next;
+	if (version && !GetFileInformationByHandle(f, version)) { error = GetLastError(); goto done; }
+	if (!init_document(&next, text, len)) { error = ERROR_OUTOFMEMORY; goto done; }
+	next.bom = bom;
+	next.comments = comment_style(path);
+	next.cp1252 = encoding == 1252;
+	destroy_document(d);
+	*d = next;
+done:
+	CloseHandle(f);
+	free(text);
+	free(bytes);
+	return error;
+}
+
+static DWORD load_file(Document *d, const wchar_t *path)
+{
+	return load_version(d, path, NULL);
+}
+
+static DWORD save_version(Document *d, const wchar_t *path, const FileVersion *expected, FileVersion *saved)
+{
+	UINT encoding = d->cp1252 ? 1252 : CP_UTF8;
+	DWORD conversion = d->cp1252 ? WC_NO_BEST_FIT_CHARS : WC_ERR_INVALID_CHARS;
+	BOOL replaced = FALSE;
+	int len = d->length ? WideCharToMultiByte(encoding, conversion, d->text,
+		d->length, NULL, 0, NULL, NULL) : 0;
+	if (d->length && !len) return GetLastError();
+	int prefix = d->bom ? 3 : 0;
+	char *bytes = malloc(len+3);
+	if (!bytes) return ERROR_OUTOFMEMORY;
+	memcpy(bytes, "\xef\xbb\xbf", 3);
+	DWORD error = ERROR_SUCCESS;
+	if (len && !WideCharToMultiByte(encoding, conversion, d->text,
+			d->length, bytes+prefix, len, NULL, d->cp1252 ? &replaced : NULL)) {
+		error = GetLastError();
+		goto done;
+	}
+
+	if (replaced) { error = ERROR_NO_UNICODE_TRANSLATION; goto done; }
+
+	// Write beside the destination so a short write cannot truncate the original.
+	wchar_t temp[MAX_PATH+32];
+	swprintf_s(temp, _countof(temp), L"%s.%08lx.tmp", path, GetCurrentProcessId());
+	HANDLE f = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f == INVALID_HANDLE_VALUE) { error = GetLastError(); goto done; }
+	DWORD written, size = len+prefix;
+	if (!WriteFile(f, bytes, size, &written, NULL)) error = GetLastError();
+	else if (written != size) error = ERROR_WRITE_FAULT;
+	else if (!FlushFileBuffers(f)) error = GetLastError();
+	CloseHandle(f);
+	FileVersion written_version = {0}, current;
+	if (!error) error = file_version(temp, &written_version);
+	// Recheck after encoding and flushing, immediately before replacing the destination.
+	if (!error && expected) {
+		error = file_version(path, &current);
+		if (!error && !same_version(expected, &current)) error = ERROR_REVISION_MISMATCH;
+	}
+	DWORD flags = MOVEFILE_WRITE_THROUGH;
+	if (expected) flags |= MOVEFILE_REPLACE_EXISTING;
+	if (!error && !MoveFileExW(temp, path, flags))
+		error = GetLastError();
+	if (error) DeleteFileW(temp);
+	else {
+		*saved = written_version;
+		CommentStyle style = comment_style(path);
+		if (style != d->comments) d->scanned_lines = 0;
+		d->comments = style;
+		d->saved = d->revision;
+	}
+done:
+	free(bytes);
+	return error;
+}
+

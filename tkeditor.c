@@ -1,0 +1,1361 @@
+#include "render.h"
+#include "files.h"
+#include "index.h"
+#include "recent.h"
+#include "settings.h"
+#include <windowsx.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <math.h>
+#pragma comment(lib, "shell32.lib")
+
+static HWND window;
+static Document doc;
+static UINT document_id;
+static wchar_t path[MAX_PATH];
+static FileVersion disk_version;
+static wchar_t root[MAX_PATH];
+static int top, left, rows, client_width, goal = -1;
+static double scroll_offset, cursor_smoothness, scroll_smoothness;
+static int first_slot, last_slot;
+static BOOL blink;
+enum { pad = 10, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
+	cmd_undo, cmd_redo, cmd_cut, cmd_copy, cmd_paste, cmd_all, cmd_exit, cmd_line, cmd_snippet,
+	cmd_delete_line, cmd_search, cmd_line_cursors, cmd_next_match, cmd_skip_match,
+	cmd_find, cmd_find_next, cmd_find_previous, cmd_global_settings, cmd_local_settings, cmd_symbols, cmd_python,
+	cmd_switch_header_source };
+
+static BOOL report(DWORD error);
+static void command(int id);
+static void refresh_snippets(void);
+static void refresh_symbols(void);
+enum DocumentMode { new_buffer, open_existing };
+static void change_document(enum DocumentMode mode, const wchar_t *file);
+
+static void redraw(void)
+{
+	InvalidateRect(window, NULL, FALSE);
+}
+
+static void title(void)
+{
+	wchar_t caption[MAX_PATH+96], warning[64] = {0};
+	for (int i = 0; i < 2; ++i) {
+		int line = settings[i].error_line;
+		if (!line) continue;
+		const wchar_t *scope = i ? L"local" : L"global";
+		if (line > 0) swprintf_s(warning, _countof(warning), L" [%s .tkeditor error on line %d]", scope, line);
+		else swprintf_s(warning, _countof(warning), L" [Cannot read %s .tkeditor]", scope);
+		break;
+	}
+	swprintf_s(caption, _countof(caption), L"%s%s — tkeditor%s",
+		doc.saved == doc.revision ? L"" : L"*", *path ? path : L"Untitled", warning);
+	SetWindowTextW(window, caption);
+}
+
+static void reset_blink(void)
+{
+	blink = TRUE;
+	UINT interval = GetCaretBlinkTime();
+	if (interval && interval != INFINITE) SetTimer(window, 1, interval, NULL);
+	redraw();
+}
+
+static int text_origin(void)
+{
+	int digits = 2;
+	for (int n = doc.count; n >= 100; n /= 10) ++digits;
+	return 3*pad + digits*gpu.cw;
+}
+
+static int visible_columns(void)
+{
+	return max(1, (client_width-text_origin()-pad)/gpu.cw);
+}
+
+static void reveal_row(void)
+{
+	int row = row_of(&doc, doc.cursor);
+	top = max(row-last_slot, min(row-first_slot, top));
+}
+
+static void update_scroll_limits(void)
+{
+	// Both limits converge on the same row even with an even number of rows.
+	int middle = rows/2;
+	first_slot = (int)(middle*scroll_offset + 0.5);
+	last_slot = rows-1 - (int)((rows-1-middle)*scroll_offset + 0.5);
+	top = max(-first_slot, top);
+	if (scroll_offset) reveal_row();
+}
+
+static void check_settings(void)
+{
+	BOOL changed = reload_settings(&settings[0]);
+	if (!reload_settings(&settings[1]) && !changed) return;
+	refresh_snippets();
+	double offset = number_setting(settings[0].scroll_offset,settings[1].scroll_offset);
+	cursor_smoothness = number_setting(settings[0].cursor_smoothness,settings[1].cursor_smoothness);
+	scroll_smoothness = number_setting(settings[0].scroll_smoothness,settings[1].scroll_smoothness);
+	if (offset != scroll_offset) {
+		scroll_offset = offset;
+		update_scroll_limits();
+	}
+	int width = settings[1].indentation_display_size;
+	if (!width) width = settings[0].indentation_display_size;
+	if (!width) width = default_tab_width;
+	if (width != tab_width) {
+		tab_width = width;
+		goal = -1;
+		int col = column_of(&doc, doc.cursor);
+		left = max(0, col-visible_columns()+1);
+	}
+	refresh_symbols();
+	title();
+	redraw();
+}
+
+static void reveal(void)
+{
+	int col = column_of(&doc, doc.cursor);
+	int columns = visible_columns();
+	reveal_row();
+	left = max(col-columns+1, min(col, left));
+	reset_blink();
+}
+
+#include "snippets.h"
+#include "cursors.h"
+
+// The active buffer lives in the editor globals. Only inactive slots own data.
+typedef struct {
+	Document buffer;
+	FileVersion version;
+	wchar_t name[MAX_PATH];
+	int row, column, goal, count, primary, untitled;
+	Caret *carets;
+	SnippetState snippet;
+} Tab;
+static Tab *tabs;
+static int tab_count = 1, active_tab, first_tab;
+static int untitled = 1, next_untitled = 2;
+
+static const wchar_t *tab_path(int i)
+{
+	return i == active_tab ? path : tabs[i].name;
+}
+
+static BOOL tab_dirty(int i)
+{
+	Document *d = i == active_tab ? &doc : &tabs[i].buffer;
+	return d->saved != d->revision;
+}
+
+static int find_tab(const wchar_t *name)
+{
+	for (int i = 0; i < tab_count; ++i)
+		if (!_wcsicmp(name,tab_path(i))) return i;
+	return -1;
+}
+
+static void center_selection(int start, int end)
+{
+	single_cursor();
+	end_snippet();
+	doc.anchor = start;
+	doc.cursor = end;
+	goal = -1;
+	top = max(0,row_of(&doc,start)-rows/2);
+	reveal();
+}
+
+static int word_class(const Document *d, int pos);
+static int paint_line(Document *d, int row, int origin, int y, int scroll, int columns, int a, int b)
+{
+	int cw = gpu.cw, ch = gpu.ch;
+	int end = line_end(d,row), col = 0;
+	int begin = d->lines[row], p = begin, first = -1;
+	const UINT *colors = NULL;
+	for (; p < end && col <= scroll+columns; p = following(d, p)) {
+		wchar_t c = d->text[p];
+		int next = next_column(col, c);
+		if (next > scroll) {
+			int x = origin + (max(col,scroll)-scroll)*cw;
+			if (p >= a && p < b)
+				draw_quad(x, y, (min(next,scroll+columns+1)-max(col,scroll))*cw, ch, RGB(45,76,114), 0);
+			if (c != ' ' && c != '\t') {
+				if (first < 0) {
+					first = p;
+					colors = highlight_line(d,row,first-begin,columns+1);
+				}
+				UINT key = c;
+				if (IS_HIGH_SURROGATE(c)) key |= (UINT)d->text[p+1] << 16;
+				draw_quad(x, y, cw, ch, colors ? colors[p-first] : default_ink, key);
+			}
+		}
+		col = next;
+	}
+	if (p == end && col >= scroll && end >= a && end < b)
+		draw_quad(origin+(col-scroll)*cw, y, cw, ch, RGB(45,76,114), 0);
+	return p;
+}
+
+#include "palette.h"
+
+static int motion_count;
+
+static void draw_caret(int pos, int origin, int y, int columns)
+{
+	if (motion_count || palette || !blink || GetFocus() != window) return;
+	int x = column_of(&doc,pos)-left;
+	if (x >= 0 && x <= columns)
+		draw_quad(origin+x*gpu.cw,y,2,gpu.ch,RGB(118,216,232),0);
+}
+
+static int paint_carets(int i, int begin, int end, int origin, int y, int columns)
+{
+	while (i < caret_count) {
+		Caret c = carets[i];
+		int a = min(c.anchor,c.pos), b = max(c.anchor,c.pos);
+		if (a > end) break;
+		if (a < b && b > begin) {
+			int lo = max(0,column_of(&doc,max(a,begin))-left);
+			int hi = min(columns+1,column_of(&doc,min(b,end))+(b > end)-left);
+			if (hi > lo) draw_quad(origin+lo*gpu.cw,y,(hi-lo)*gpu.cw,gpu.ch,RGB(45,76,114),0);
+		}
+		if (c.pos >= begin && c.pos <= end) draw_caret(c.pos,origin,y,columns);
+		if (b > end) break;
+		++i;
+	}
+	return i;
+}
+
+static int tab_height(void) { return gpu.ch+14; }
+
+typedef struct { double from, target, start; } Motion;
+typedef struct { Motion x, y; int pos, column, row; } CaretMotion;
+static CaretMotion *cursor_motion;
+static Motion scroll_motion;
+static BOOL animating;
+
+static double interpolate(Motion *m, int target, double now, double seconds, BOOL reset, BOOL *moving)
+{
+	if (reset || !seconds) *m = (Motion){target,target,now};
+	double value = m->target;
+	double elapsed = now-m->start;
+	if (m->from != m->target && elapsed < seconds)
+		value = m->from + (m->target-m->from)*(elapsed/seconds);
+	if (target != m->target) *m = (Motion){value,target,now};
+	if (value != target) *moving = TRUE;
+	else m->from = target;
+	return value;
+}
+
+static double frame_time(void)
+{
+	LARGE_INTEGER frequency, now;
+	QueryPerformanceFrequency(&frequency);
+	QueryPerformanceCounter(&now);
+	return (double)now.QuadPart/frequency.QuadPart;
+}
+
+static void animation_timer(BOOL moving)
+{
+	if (moving == animating) return;
+	if (moving) {
+		if (!SetTimer(window,5,10,NULL)) { redraw(); return; }
+	} else KillTimer(window,5);
+	animating = moving;
+}
+
+static BOOL prepare_cursor_motion(void)
+{
+	int count = cursor_smoothness ? max(1,caret_count) : 0;
+	if (count == motion_count) return FALSE;
+	if (!count) {
+		free(cursor_motion);
+		cursor_motion = NULL;
+	} else {
+		CaretMotion *next = realloc(cursor_motion,count*sizeof(*next));
+		if (!next) { motion_count = 0; return FALSE; }
+		cursor_motion = next;
+	}
+	motion_count = count;
+	return TRUE;
+}
+
+static void paint_moving_carets(double now, double view, int origin, int columns, BOOL reset, BOOL *moving)
+{
+	static unsigned long long revision;
+	static int width;
+	BOOL changed = reset || revision != doc.revision || width != tab_width;
+	revision = doc.revision;
+	width = tab_width;
+	BOOL visible = !palette && GetFocus() == window;
+	for (int i = 0; i < motion_count; ++i) {
+		int pos = caret_count ? carets[i].pos : doc.cursor;
+		CaretMotion *m = &cursor_motion[i];
+		if (changed || m->pos != pos) {
+			m->pos = pos;
+			m->column = column_of(&doc,pos);
+			m->row = row_of(&doc,pos);
+		}
+		BOOL traveling = FALSE;
+		double x = interpolate(&m->x,m->column-left,now,cursor_smoothness,reset,&traveling);
+		double y = interpolate(&m->y,m->row,now,cursor_smoothness,reset,&traveling)-view;
+		if (traveling) *moving = TRUE;
+		if (visible && (blink || traveling) && x >= 0 && x <= columns && y > -1 && y <= rows+1)
+			draw_quad(origin+(int)round(x*gpu.cw),tab_height()+pad+(int)round(y*gpu.ch),
+				2,gpu.ch,RGB(118,216,232),0);
+	}
+}
+
+static int tab_size(void)
+{
+	int visible = max(1,min(tab_count,client_width/(14*gpu.cw)));
+	first_tab = max(active_tab-visible+1,min(first_tab,min(active_tab,tab_count-visible)));
+	return max(1,min(21*gpu.cw,client_width/visible));
+}
+
+static void paint_tabs(int width)
+{
+	int size = tab_size(), height = tab_height();
+	draw_quad(0,0,width,height,RGB(14,17,22),0);
+	for (int i = first_tab, x = 0; i < tab_count && x+size <= width; ++i, x += size) {
+		BOOL active = i == active_tab;
+		UINT ink = active ? RGB(235,239,245) : RGB(151,161,178);
+		draw_quad(x,0,size-1,height,active ? RGB(19,22,28) : RGB(32,36,44),0);
+		if (active) draw_quad(x,0,size-1,2,RGB(64,175,245),0);
+		const wchar_t *name = wcsrchr(tab_path(i),L'\\');
+		wchar_t blank[32];
+		if (name) ++name;
+		else {
+			swprintf_s(blank,_countof(blank),L"Untitled-%d",active ? untitled : tabs[i].untitled);
+			name = blank;
+		}
+		int cells = (size-4*pad)/gpu.cw;
+		if (cells >= 8 && (int)wcslen(name) > cells) {
+			label(x+pad,7,name,cells-5,ink,NULL);
+			label(x+pad+(cells-5)*gpu.cw,7,L"\x2026",1,ink,NULL);
+			label(x+pad+(cells-4)*gpu.cw,7,name+wcslen(name)-4,4,ink,NULL);
+		} else label(x+pad,7,name,cells,ink,NULL);
+		if (tab_dirty(i)) label(x+size-2*pad,7,L"\x25cf",1,ink,NULL);
+	}
+}
+
+static BOOL paint(int width, int height)
+{
+	if (!width || !height || !begin_frame(width, height)) return FALSE;
+	static UINT last_document;
+	static BOOL initialized;
+	BOOL reset = !initialized || last_document != document_id;
+	initialized = TRUE;
+	last_document = document_id;
+	BOOL moving = FALSE;
+	double now = cursor_smoothness || scroll_smoothness ? frame_time() : 0;
+	double view = interpolate(&scroll_motion,top,now,scroll_smoothness,reset,&moving);
+	BOOL reset_cursors = prepare_cursor_motion() || reset;
+	int a = min(doc.anchor, doc.cursor), b = max(doc.anchor, doc.cursor);
+	int cw = gpu.cw, ch = gpu.ch;
+	int origin = text_origin(), columns = visible_columns();
+	int caret_row = row_of(&doc, doc.cursor), stop = 0, caret = 0;
+	if (caret_count) a = b = 0;
+	int first = (int)floor(view);
+	int shift = (int)round((view-first)*ch);
+	for (int row = max(0,first); row < doc.count && row <= first+rows+(shift != 0); ++row) {
+		int y = tab_height()+pad + (row-first)*ch-shift;
+		int end = line_end(&doc, row);
+		if (row == caret_row)
+			draw_quad(0, y, width, ch, RGB(28,33,42), 0);
+		UINT ink = row == caret_row ? RGB(118,216,232) : RGB(128,142,163);
+		int right = origin-2*pad;
+		for (int n = row+1; n; n /= 10) {
+			right -= cw;
+			draw_quad(right, y, cw, ch, ink, '0'+n%10);
+		}
+		int begin = doc.lines[row];
+		if (caret_count) caret = paint_carets(caret,begin,end,origin,y,columns);
+		int p = paint_line(&doc,row,origin,y,left,columns,a,b);
+		while (stop < snippet.count && snippet.stops[stop].pos <= end) {
+			Stop field = snippet.stops[stop++];
+			if (field.pos < begin || field.pos > p) continue;
+			int x = column_of(&doc, field.pos)-left;
+			int right_col = field.length ? column_of(&doc, min(end,field.pos+field.length))-left : x+1;
+			int lo = max(0,x), hi = min(columns+1,right_col);
+			UINT color = field.id == snippet.stops[snippet.active].id ? RGB(118,216,232) : RGB(100,125,155);
+			if (hi > lo) draw_quad(origin+lo*cw, y+ch-2, (hi-lo)*cw, 2, color, 0);
+		}
+		if (!caret_count && row == caret_row) draw_caret(doc.cursor,origin,y,columns);
+	}
+	if (motion_count) paint_moving_carets(now,view,origin,columns,reset_cursors,&moving);
+	animation_timer(moving);
+	draw_quad(origin-pad, 0, 1, height, RGB(43,50,62), 0);
+	paint_tabs(width);
+	if (palette) paint_palette();
+	flush_batch();
+	return SUCCEEDED(gpu.frame_error);
+}
+
+static BOOL report(DWORD error)
+{
+	if (!error) return TRUE;
+	wchar_t buffer[512];
+	const wchar_t *message = buffer;
+	if (error == ERROR_NO_UNICODE_TRANSLATION || error == ERROR_INVALID_DATA)
+		message = L"Expected UTF-8 or Windows-1252 text with LF or CRLF line endings and no NUL characters.";
+	else if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+				NULL, error, 0, buffer, _countof(buffer), NULL))
+		swprintf_s(buffer, _countof(buffer), L"Windows error %lu", error);
+	MessageBoxW(window, message, L"tkeditor", MB_OK | MB_ICONERROR);
+	return FALSE;
+}
+
+static BOOL choose_file(wchar_t *name, BOOL save)
+{
+	OPENFILENAMEW dialog = {
+		.lStructSize = sizeof(dialog), .hwndOwner = window,
+		.lpstrFilter = L"All files (*.*)\0*.*\0Text files (*.txt)\0*.txt\0",
+		.lpstrFile = name, .nMaxFile = MAX_PATH,
+		.lpstrInitialDir = *root ? root : NULL,
+		.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST |
+			(save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST)
+	};
+	if (save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog)) return TRUE;
+	if (CommDlgExtendedError()) MessageBoxW(window, L"File dialog failed.", L"tkeditor", MB_ICONERROR);
+	return FALSE;
+}
+
+static int remap_position(const Document *next, int pos)
+{
+	int row = min(row_of(&doc, pos), next->count-1);
+	return position_at(next, row, column_of(&doc, pos));
+}
+
+static DWORD reload_document(void)
+{
+	Document next = {0};
+	FileVersion version;
+	DWORD error = load_version(&next, path, &version);
+	if (error) return error;
+	disk_version = version;
+	if (doc.saved == doc.revision && next.bom == doc.bom && next.cp1252 == doc.cp1252 && next.length == doc.length &&
+		!wmemcmp(next.text, doc.text, doc.length)) {
+		destroy_document(&next);
+		return 0;
+	}
+	next.cursor = remap_position(&next, doc.cursor);
+	next.anchor = doc.anchor == doc.cursor ? next.cursor : remap_position(&next, doc.anchor);
+	int row = row_of(&doc, doc.cursor);
+	BOOL visible = row >= top && row < top+rows;
+	stop_find_count();
+	single_cursor();
+	end_snippet();
+	destroy_document(&doc);
+	doc = next;
+	++document_id;
+	goal = -1;
+	top = min(top, max(-first_slot, doc.count-1-last_slot));
+	if (visible) reveal();
+	else redraw();
+	if (palette == find_palette) update_find_count();
+	if (search_dialog()) queue_search(FALSE);
+	title();
+	return 0;
+}
+
+static void check_document(void)
+{
+	if (!*path || doc.saved != doc.revision) return;
+	FileVersion current;
+	if (!file_version(path, &current) && !same_version(&current, &disk_version))
+		reload_document(); // A writer may still have the file open. Retry on the next tick.
+}
+
+static const wchar_t conflict_message[] =
+	L"This file has changed on disk. Keep your edits?\n\n"
+	L"Yes: Overwrite the file with your edits.\n"
+	L"No: Discard your edits and load the external changes.\n"
+	L"Cancel: Keep both versions unchanged.";
+
+static BOOL save_document(BOOL as)
+{
+	wchar_t name[MAX_PATH];
+	wcscpy_s(name, MAX_PATH, path);
+	if ((as || !*path) && !choose_file(name, TRUE)) return FALSE;
+	BOOL same = !_wcsicmp(name, path);
+	if (!same && find_tab(name) >= 0) {
+		MessageBoxW(window,L"That file is already open in another tab.",L"tkeditor",MB_ICONWARNING);
+		return FALSE;
+	}
+	FileVersion current;
+	DWORD error = file_version(name, &current);
+	if (error == ERROR_FILE_NOT_FOUND) {
+		if (same && MessageBoxW(window, L"The file was deleted on disk. Recreate it?",
+			L"tkeditor", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) return FALSE;
+	} else if (error) return report(error);
+	else if (same && !same_version(&current, &disk_version)) {
+		if (doc.saved == doc.revision) return report(reload_document());
+		int choice = MessageBoxW(window, conflict_message, L"File changed on disk",
+			MB_YESNOCANCEL | MB_DEFBUTTON3 | MB_ICONWARNING);
+		if (choice == IDNO) return report(reload_document());
+		if (choice != IDYES) return FALSE;
+	}
+	const FileVersion *expected = error ? NULL : &current;
+	error = save_version(&doc, name, expected, &disk_version);
+	if (doc.cp1252 && error == ERROR_NO_UNICODE_TRANSLATION) {
+		if (MessageBoxW(window,L"Some characters cannot be saved in Windows-1252. Save as UTF-8 instead?",
+			L"tkeditor",MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) return FALSE;
+		doc.cp1252 = FALSE;
+		error = save_version(&doc, name, expected, &disk_version);
+		if (error) doc.cp1252 = TRUE;
+	}
+	if (error == ERROR_REVISION_MISMATCH) {
+		MessageBoxW(window, L"The file changed again while saving. Please save again to review the conflict.",
+			L"tkeditor", MB_OK | MB_ICONWARNING);
+		return FALSE;
+	}
+	if (!report(error)) return FALSE;
+	wcscpy_s(path, MAX_PATH, name);
+	title();
+	redraw();
+	return TRUE;
+}
+
+static BOOL can_close(void)
+{
+	if (doc.saved == doc.revision) return TRUE;
+	wchar_t message[MAX_PATH+64];
+	if (*path) swprintf_s(message,_countof(message),L"Save changes before closing %s?",path);
+	else swprintf_s(message,_countof(message),L"Save changes before closing Untitled-%d?",untitled);
+	int choice = MessageBoxW(window, message,
+		L"tkeditor", MB_YESNOCANCEL | MB_ICONQUESTION);
+	return choice == IDNO || (choice == IDYES && save_document(FALSE));
+}
+
+static void release_tab(Tab *t)
+{
+	destroy_document(&t->buffer);
+	free(t->carets);
+	free(t->snippet.stops);
+}
+
+static void free_tabs(void)
+{
+	for (int i = 0; i < tab_count; ++i)
+		if (i != active_tab) release_tab(&tabs[i]);
+	free(tabs);
+	single_cursor();
+	end_snippet();
+	destroy_document(&doc);
+}
+
+static void activate_tab(int index)
+{
+	assert(index >= 0 && index < tab_count);
+	close_palette();
+	if (index == active_tab) return;
+	Tab *old = &tabs[active_tab];
+	*old = (Tab){doc,disk_version,{0},top,left,goal,caret_count,primary_index,untitled,carets,snippet};
+	wcscpy_s(old->name,MAX_PATH,path);
+	active_tab = index;
+	Tab *next = &tabs[index];
+	doc = next->buffer;
+	disk_version = next->version;
+	wcscpy_s(path,MAX_PATH,next->name);
+	top = next->row;
+	left = next->column;
+	goal = next->goal;
+	caret_count = next->count;
+	primary_index = next->primary;
+	untitled = next->untitled;
+	carets = next->carets;
+	snippet = next->snippet;
+	*next = (Tab){0};
+	++document_id;
+	check_document();
+	title();
+	reset_blink();
+}
+
+static void cycle_tab(int delta)
+{
+	activate_tab((active_tab+delta%tab_count+tab_count)%tab_count);
+}
+
+static BOOL can_exit(void)
+{
+	for (int i = 0; i < tab_count; ++i) {
+		if (!tab_dirty(i)) continue;
+		activate_tab(i);
+		UpdateWindow(window);
+		if (!can_close()) return FALSE;
+	}
+	return TRUE;
+}
+
+static void close_tab(int index)
+{
+	close_palette();
+	int previous = active_tab;
+	if (tab_dirty(index)) {
+		activate_tab(index);
+		if (!can_close()) return;
+	}
+	if (tab_count == 1) {
+		Document blank;
+		if (!init_document(&blank,NULL,0)) { report(ERROR_OUTOFMEMORY); return; }
+		single_cursor();
+		end_snippet();
+		destroy_document(&doc);
+		doc = blank;
+		path[0] = 0;
+		untitled = 1;
+		next_untitled = 2;
+		disk_version = (FileVersion){0};
+		++document_id;
+		top = left = 0;
+		goal = -1;
+		title();
+		reveal();
+		return;
+	}
+	if (index == active_tab)
+		activate_tab(previous != index ? previous : index+1 < tab_count ? index+1 : index-1);
+	release_tab(&tabs[index]);
+	--tab_count;
+	memmove(tabs+index,tabs+index+1,(tab_count-index)*sizeof(Tab));
+	if (active_tab > index) --active_tab;
+	redraw();
+}
+
+static void change_document(enum DocumentMode mode, const wchar_t *file)
+{
+	Tab next = {.goal = -1};
+	wchar_t *name = next.name;
+	if (file) {
+		DWORD length = GetFullPathNameW(file, MAX_PATH, name, NULL);
+		if (!length || length >= MAX_PATH) { report(ERROR_BAD_PATHNAME); return; }
+	} else if (mode == open_existing && !choose_file(name, FALSE)) return;
+	if (mode == new_buffer) {
+		if (!init_document(&next.buffer,NULL,0)) { report(ERROR_OUTOFMEMORY); return; }
+		next.untitled = next_untitled++;
+	} else {
+		int index = find_tab(name);
+		if (index >= 0) {
+			activate_tab(index);
+			remember_open(name);
+			return;
+		}
+		if (!report(load_version(&next.buffer,name,&next.version))) return;
+	}
+	BOOL reuse = mode != new_buffer && tab_count == 1 && !*path && !doc.length && !doc.serial;
+	Tab *space = realloc(tabs,(tab_count+1)*sizeof(Tab));
+	if (!space) { release_tab(&next); report(ERROR_OUTOFMEMORY); return; }
+	tabs = space;
+	tabs[tab_count++] = next;
+	activate_tab(tab_count-1);
+	if (reuse) close_tab(0);
+	if (*path) remember_open(path);
+	reveal();
+}
+
+static void switch_header_source(void)
+{
+	static const wchar_t *const extensions[][3] = {
+		{L".cpp", L".hpp", L".h"},
+		{L".c",   L".h",   L".hpp"},
+		{L".h",   L".c",   L".cpp"},
+		{L".hpp", L".cpp", L".c"}
+	};
+	const wchar_t *ext = wcsrchr(path,L'.');
+	if (!ext) return;
+	for (int i = 0; i < (int)_countof(extensions); ++i) {
+		if (_wcsicmp(ext,extensions[i][0])) continue;
+		wchar_t name[MAX_PATH];
+		size_t prefix = ext-path;
+		wmemcpy(name,path,prefix);
+		for (int j = 1; j <= 2; ++j) {
+			const wchar_t *suffix = extensions[i][j];
+			if (prefix+wcslen(suffix) >= MAX_PATH) continue;
+			wcscpy_s(name+prefix,MAX_PATH-prefix,suffix);
+			DWORD attr = GetFileAttributesW(name);
+			if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+			change_document(open_existing,name);
+			return;
+		}
+		return;
+	}
+}
+
+static Document *active_document(void)
+{
+	return palette ? &query : &doc;
+}
+
+static void move_caret(Document *d, int pos, BOOL extend)
+{
+	if (d == &doc) single_cursor();
+	d->cursor = pos;
+	if (!extend) d->anchor = pos;
+	if (d == &doc && snippet.count && !inside_stop(min(pos,d->anchor), max(pos,d->anchor)))
+		end_snippet();
+	if (d == &query) reset_blink();
+	else reveal();
+}
+
+static void text_changed(Document *d)
+{
+	if (d == &query) filter_palette(TRUE);
+	else {
+		goal = -1;
+		reveal();
+	}
+}
+
+static int word_class(const Document *d, int pos)
+{
+	UChar32 c;
+	U16_NEXT(d->text, pos, d->length, c);
+	if (c == ' ' || c == '\t') return 1;
+	if (u_isalnum(c) || (U_GET_GC_MASK(c) & U_GC_M_MASK)) return 2;
+	return 0; // Punctuation and line endings are individual steps.
+}
+
+static int word_boundary(const Document *d, int pos, BOOL backward)
+{
+	int limit = backward ? 0 : d->length;
+	int group = 0;
+	while (pos != limit) {
+		int next = backward ? previous(d, pos) : following(d, pos);
+		int kind = word_class(d, backward ? next : pos);
+		if (group && kind != group) break;
+		pos = next;
+		if (!kind) break;
+		group = kind;
+	}
+	return pos;
+}
+
+static void select_occurrence(BOOL skip)
+{
+	int a = min(doc.anchor,doc.cursor), b = max(doc.anchor,doc.cursor);
+	if (a == b) {
+		if (skip || caret_count) return;
+		int p = a;
+		if (p == doc.length || word_class(&doc,p) != 2) {
+			if (!p) return;
+			p = previous(&doc,p);
+			if (word_class(&doc,p) != 2) return;
+		}
+		end_snippet();
+		doc.anchor = word_boundary(&doc,following(&doc,p),TRUE);
+		doc.cursor = word_boundary(&doc,p,FALSE);
+		goal = -1;
+		reveal();
+		return;
+	}
+
+	int gap;
+	int pos = next_occurrence(a,b,&gap);
+	if (pos < 0) return;
+	int end = pos+(b-a);
+	Caret match = doc.cursor == b ? (Caret){pos,end,-1} : (Caret){end,pos,-1};
+	if (skip && !caret_count) {
+		doc.anchor = match.anchor;
+		doc.cursor = match.pos;
+		goal = -1;
+	} else if (!add_occurrence(match,gap,skip)) {
+		report(ERROR_OUTOFMEMORY);
+		return;
+	}
+	end_snippet();
+	reveal();
+}
+
+enum { delete_word_left = -2, delete_word_right = 2, delete_line, newline };
+
+static BOOL newline_change(Change *c)
+{
+	int pos = c->a, row = row_of(&doc,pos), start = doc.lines[row];
+	int indent = indentation_at(row,pos), eol = doc.crlf ? 2 : 1;
+	BOOL block = pos == c->b && pos > start && doc.text[pos-1] == '{' && doc.text[pos] == '}';
+	int prefix = eol+indent;
+	c->length = block ? 2*prefix+1 : prefix;
+	c->trailing = block ? prefix : 0;
+	wchar_t *text = malloc(c->length*sizeof(*text));
+	if (!text) return FALSE;
+	wmemcpy(text,doc.crlf ? L"\r\n" : L"\n",eol);
+	wmemcpy(text+eol,doc.text+start,indent);
+	if (block) {
+		text[prefix] = '\t';
+		wmemcpy(text+prefix+1,text,prefix);
+	}
+	c->text = text;
+	return TRUE;
+}
+
+static BOOL deletion_range(const Document *d, Change *c, int deletion)
+{
+	if (deletion == delete_line) {
+		int first, last;
+		selected_rows(d,c->a,c->b,&first,&last);
+		c->a = d->lines[first];
+		c->b = last+1 < d->count ? d->lines[last+1] : d->length;
+		return last+1 == d->count;
+	} else if (c->a == c->b) {
+		if (deletion < 0) c->a = deletion == delete_word_left ? word_boundary(d,c->a,TRUE) : previous(d,c->a);
+		if (deletion > 0) c->b = deletion == delete_word_right ? word_boundary(d,c->b,FALSE) : following(d,c->b);
+	}
+	return FALSE;
+}
+
+static void edit(const wchar_t *s, int n, int operation)
+{
+	Document *d = active_document();
+	BOOL multi = d == &doc && caret_count;
+	int total = multi ? caret_count : 1;
+	if (d == &query && n) {
+		int limit = MAX_PATH-1-(d->length-abs(d->cursor-d->anchor));
+		int size = 0;
+		while (size < n && size < limit && s[size] >= 32 && s[size] != 0x85 &&
+			s[size] != 0x2028 && s[size] != 0x2029) ++size;
+		if (size && IS_HIGH_SURROGATE(s[size-1])) --size;
+		if (!size) return;
+		n = size;
+	}
+	BOOL clean = d->revision == d->saved, changed = FALSE, ok = TRUE;
+	Change local = {0}, *changes = multi ? malloc(total*sizeof(*changes)) : &local;
+	if (!changes) { report(ERROR_OUTOFMEMORY); return; }
+	int count = 0, primary = primary_index;
+	BOOL through_end = FALSE;
+	for (int i = 0; i < total; ++i) {
+		int anchor = multi ? carets[i].anchor : d->anchor;
+		int pos = multi ? carets[i].pos : d->cursor;
+		Change c = {min(anchor,pos),max(anchor,pos),s,n,0};
+		if (operation == newline) {
+			if (!newline_change(&c)) { ok = FALSE; break; }
+		} else if (operation) through_end = deletion_range(d,&c,operation);
+		if (c.length || c.a != c.b) changed = TRUE;
+		while (count && !c.length && c.a <= changes[count-1].b) {
+			Change prev = changes[--count];
+			if (count < primary) --primary;
+			c.a = min(prev.a,c.a);
+			c.b = max(prev.b,c.b);
+		}
+		changes[count++] = c;
+	}
+	if (through_end) {
+		Change *last = changes+count-1;
+		if (last->a) last->a = line_end(d,row_of(d,last->a)-1);
+		changed |= last->a != last->b;
+	}
+	if (ok && changed) {
+		if (multi) {
+			ok = edit_carets(changes,count,primary);
+		} else {
+			int a = local.a, b = local.b;
+			if (d == &doc && snippet.count && !inside_stop(a,b)) end_snippet();
+			ok = d == &doc && snippet.count ? edit_stop(a,b,local.text,local.length) :
+				replace_range(d,a,b,local.text,local.length);
+			if (ok && local.trailing) {
+				d->cursor -= local.trailing;
+				d->anchor = d->undo->cursor_after = d->cursor;
+			}
+		}
+	}
+	if (operation == newline)
+		for (int i = 0; i < count; ++i) free((void *)changes[i].text);
+	if (multi) free(changes);
+	if (!ok) {
+		MessageBoxW(window,L"Not enough memory or document size limit reached.",L"tkeditor",MB_ICONERROR);
+		return;
+	}
+	if (!changed) return;
+	if (d == &doc && clean && d->saved != d->revision) title();
+	text_changed(d);
+}
+
+static BOOL copy_selection(const Document *d)
+{
+	Caret single = {d->anchor,d->cursor,-1};
+	BOOL multi = d == &doc && caret_count;
+	const Caret *list = multi ? carets : &single;
+	int count = multi ? caret_count : 1;
+	size_t length = 0;
+	for (int i = 0; i < count; ++i) length += abs(list[i].pos-list[i].anchor);
+	if (!length) return FALSE;
+	HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, (2*(length+count-1)+1)*sizeof(wchar_t));
+	if (!data) return FALSE;
+	wchar_t *s = GlobalLock(data);
+	if (s) {
+		for (int j = 0; j < count; ++j) {
+			int a = min(list[j].anchor,list[j].pos), b = max(list[j].anchor,list[j].pos);
+			if (j) { *s++ = '\r'; *s++ = '\n'; }
+			for (int i = a; i < b; ++i) {
+				if (d->text[i] == '\n' && (i == a || d->text[i-1] != '\r')) *s++ = '\r';
+				*s++ = d->text[i];
+			}
+		}
+		*s = 0;
+		GlobalUnlock(data);
+		if (OpenClipboard(window)) {
+			BOOL ok = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, data);
+			CloseClipboard();
+			if (ok) return TRUE;
+		}
+	}
+	GlobalFree(data);
+	return FALSE;
+}
+
+static void paste(const Document *d)
+{
+	if (!OpenClipboard(window)) return;
+	HANDLE h = GetClipboardData(CF_UNICODETEXT);
+	const wchar_t *src = h ? GlobalLock(h) : NULL;
+	wchar_t *text = NULL;
+	int n = 0;
+	if (src) {
+		size_t limit = GlobalSize(h)/sizeof(*src);
+		if (d == &query && limit > MAX_PATH) limit = MAX_PATH;
+		size_t len = wcsnlen(src, limit);
+		if (len <= max_units) text = malloc((2*len+1)*sizeof(*text));
+		if (text) {
+			for (size_t i = 0; i < len; ++i) {
+				wchar_t c = src[i];
+				if (c == '\r' || c == '\n') {
+					if (c == '\r' && i+1 < len && src[i+1] == '\n') ++i;
+					if (d->crlf) text[n++] = '\r';
+					text[n++] = '\n';
+				} else if (IS_HIGH_SURROGATE(c) && i+1 < len && IS_LOW_SURROGATE(src[i+1])) {
+					text[n++] = c;
+					text[n++] = src[++i];
+				} else text[n++] = (IS_HIGH_SURROGATE(c) || IS_LOW_SURROGATE(c)) ? 0xfffd : c;
+			}
+		}
+		GlobalUnlock(h);
+	}
+	CloseClipboard();
+	if (n) edit(text, n, 0);
+	else if (src && !text) report(ERROR_OUTOFMEMORY);
+	free(text);
+}
+
+#include "python_snippets.h"
+
+static void command(int id)
+{
+	Document *d = active_document();
+	switch (id) {
+	case cmd_open:
+		if (*root) show_palette(file_palette);
+		else { close_palette(); change_document(open_existing, NULL); }
+		break;
+	case cmd_global_settings: case cmd_local_settings: {
+		BOOL local = id == cmd_local_settings;
+		const wchar_t *file = settings[local && !shared_settings].file;
+		if (local && !*root)
+			MessageBoxW(window, L"Launch the editor with a file or directory to use local settings.",
+				L"Open Local Settings", MB_OK | MB_ICONINFORMATION);
+		else if (!*file) report(ERROR_BAD_PATHNAME);
+		else if (GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES) {
+			DWORD error = GetLastError();
+			if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+				MessageBoxW(window, local ? L"Local settings not found." : L"Global settings not found.",
+					L"tkeditor", MB_OK | MB_ICONINFORMATION);
+			else report(error);
+		} else change_document(open_existing, file);
+		break;
+	}
+	case cmd_line: show_palette(line_palette); break;
+	case cmd_find: show_palette(find_palette); break;
+	case cmd_find_next: case cmd_find_previous:
+		if (finder.pattern) find_in_document(FALSE,id == cmd_find_previous);
+		else show_palette(find_palette);
+		break;
+	case cmd_search: show_palette(search_palette); break;
+	case cmd_symbols: show_palette(symbol_palette); break;
+	case cmd_switch_header_source: switch_header_source(); break;
+	case cmd_snippet: show_palette(snippet_palette); break;
+	case cmd_python: show_palette(python_palette); break;
+	case cmd_exit: SendMessageW(window, WM_CLOSE, 0, 0); break;
+	case cmd_new: change_document(new_buffer, NULL); break;
+	case cmd_close: close_tab(active_tab); break;
+	case cmd_save: case cmd_as: save_document(id == cmd_as); break;
+	case cmd_line_cursors: line_cursors(); break;
+	case cmd_next_match: case cmd_skip_match: select_occurrence(id == cmd_skip_match); break;
+	case cmd_delete_line:
+		end_snippet();
+		edit(NULL, 0, delete_line);
+		break;
+	case cmd_cut: case cmd_copy:
+		if (copy_selection(d) && id == cmd_cut) edit(NULL, 0, 0);
+		break;
+	case cmd_paste: paste(d); break;
+	case cmd_all:
+		d->anchor = 0;
+		if (d == &doc) goal = -1;
+		move_caret(d, d->length, TRUE);
+		break;
+	case cmd_undo: case cmd_redo:
+		if (d == &doc) document_history(id == cmd_redo);
+		else {
+			history(d, id == cmd_redo);
+			text_changed(d);
+		}
+		break;
+	}
+}
+
+static BOOL navigate(Document *d, Caret *caret, int key, BOOL ctrl, BOOL shift)
+{
+	int p = caret->pos, row = row_of(d,p);
+	BOOL select = !shift && caret->anchor != p;
+	int delta = 0;
+	switch (key) {
+	case VK_LEFT:
+		if (select) p = min(p,caret->anchor);
+		else p = ctrl ? word_boundary(d, p, TRUE) : previous(d,p);
+		break;
+	case VK_RIGHT:
+		if (select) p = max(p,caret->anchor);
+		else p = ctrl ? word_boundary(d, p, FALSE) : following(d,p);
+		break;
+	case VK_HOME: {
+		if (ctrl || d == &query) { p = 0; break; }
+		int first = first_nonblank(d, row);
+		p = first < 0 || p == first ? d->lines[row] : first;
+		break;
+	}
+	case VK_END: p = ctrl ? d->length : line_end(d,row); break;
+	case VK_UP: delta = -1; break;
+	case VK_DOWN: delta = 1; break;
+	case VK_PRIOR: delta = -rows; break;
+	case VK_NEXT: delta = rows; break;
+	default: return FALSE;
+	}
+	if (delta) {
+		if (caret->goal < 0) caret->goal = column_of(d,p);
+		int target = row+delta;
+		if (ctrl && (key == VK_UP || key == VK_DOWN) && target >= 0 && target < d->count) {
+			BOOL blank = blank_line(d, target);
+			do { target += delta; }
+			while (target >= 0 && target < d->count && blank_line(d, target) == blank);
+		}
+		p = position_at(d, target, caret->goal);
+	} else if (d == &doc) caret->goal = -1;
+	caret->pos = p;
+	if (!shift) caret->anchor = p;
+	return TRUE;
+}
+
+static void key_down(int key)
+{
+	BOOL ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+	if (ctrl && GetKeyState(VK_MENU) >= 0) {
+		switch (key) {
+		case 'D': case 'K':
+			if (!palette && !shift) command(key == 'D' ? cmd_next_match : cmd_skip_match);
+			return;
+		case 'A': command(cmd_all); return;
+		case 'X': command(palette ? cmd_cut : cmd_delete_line); return;
+		case 'C': command(cmd_copy); return;
+		case 'V': command(cmd_paste); return;
+		case 'Z': command(shift ? cmd_redo : cmd_undo); return;
+		case 'Y': command(cmd_redo); return;
+		}
+	}
+	switch (key) {
+	case VK_ESCAPE:
+		if (caret_count || snippet.count) {
+			single_cursor();
+			end_snippet();
+			redraw();
+		}
+		return;
+	case VK_BACK: edit(NULL, 0, ctrl ? delete_word_left : -1); return;
+	case VK_DELETE: edit(NULL, 0, ctrl ? delete_word_right : 1); return;
+	}
+	Document *d = active_document();
+	if (d == &doc && caret_count) {
+		for (int i = 0; i < caret_count; ++i)
+			if (!navigate(d,carets+i,key,ctrl,shift)) return;
+		merge_carets();
+		reveal();
+	} else {
+		Caret c = {d->anchor,d->cursor,goal};
+		if (!navigate(d,&c,key,ctrl,shift)) return;
+		if (d == &doc) goal = c.goal;
+		move_caret(d,c.pos,shift);
+	}
+}
+
+static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
+{
+	static wchar_t high;
+	static int wheel;
+	switch (msg) {
+	case WM_KEYDOWN:
+		if (!palette && (w == VK_PRIOR || w == VK_NEXT) && GetKeyState(VK_CONTROL) < 0 &&
+			GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
+			cycle_tab(w == VK_PRIOR ? -1 : 1);
+		} else if (w == VK_F1) {
+			if (!(l & (1L<<30))) show_palette(action_palette);
+		} else if (w == VK_F3 && !palette && GetKeyState(VK_CONTROL) >= 0) {
+			command(GetKeyState(VK_SHIFT) < 0 ? cmd_find_previous : cmd_find_next);
+		} else if ((w == 'F' || w == 'L' || w == 'O') && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0 &&
+			GetKeyState(VK_MENU) >= 0) {
+			if (!(l & (1L<<30))) {
+				if (w == 'L' && palette) close_palette();
+				command(w == 'L' ? cmd_line_cursors : w == 'O' ? cmd_symbols : cmd_search);
+			}
+		} else if ((w == 'P' || w == 'S' || w == 'G' || w == 'O' || w == 'W' || w == 'F' || w == 'I') && GetKeyState(VK_CONTROL) < 0 &&
+			GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
+			if (l & (1L<<30)) return 0;
+			switch (w) {
+			case 'P': command(cmd_open); break;
+			case 'I': if (!palette) command(cmd_switch_header_source); break;
+			case 'S': command(cmd_save); break;
+			case 'G': command(cmd_line); break;
+			case 'F': command(cmd_find); break;
+			case 'O': command(cmd_snippet); break;
+			case 'W': command(cmd_close); break;
+			}
+		} else if (!palette || !palette_key((int)w)) key_down((int)w);
+		return 0;
+	case WM_CHAR: {
+		wchar_t c = (wchar_t)w;
+		wchar_t pair[] = {high, c};
+		high = 0;
+		if (IS_HIGH_SURROGATE(c)) high = c;
+		else if (IS_LOW_SURROGATE(c)) { if (pair[0]) edit(pair, 2, 0); }
+		else if (c == '\r' && palette) accept_result(selected);
+		else if (c == '\r') edit(NULL,0,newline);
+		else if (c == '\t' && !palette && snippet.count) jump_stop(GetKeyState(VK_SHIFT) < 0);
+		else if (c == '\t' || (c >= 32 && c != 127)) edit(&c, 1, 0);
+		return 0;
+	}
+	case WM_LBUTTONDOWN:
+	case WM_MOUSEMOVE: {
+		BOOL down = msg == WM_LBUTTONDOWN;
+		if (!down && GetCapture() != hwnd) break;
+		int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
+		int row, offset;
+		if (palette) {
+			Layout p = palette_layout();
+			if (down && (x < p.x || x >= p.x+p.w || y < p.y || y >= p.y+p.h)) {
+				close_palette();
+				return 0;
+			}
+			if (down && y >= p.list) {
+				if (palette == find_palette) {
+					int width = find_button_width(p), dx = x-p.x-pad;
+					if (y < p.list+p.row && dx >= 0 && dx < 3*width)
+						toggle_find(1u<<(dx/width));
+					return 0;
+				}
+				if (results > p.visible && x >= p.x+p.w-pad) return 0;
+				if (y < p.list+p.visible*p.row) {
+					int hit = first_result+(y-p.list)/p.row;
+					if (hit >= results) return 0;
+					if (search_dialog()) select_result(hit);
+					else accept_result(hit);
+				}
+				return 0;
+			}
+			if (down && search_dialog() && y >= p.list-p.row) {
+				toggle_search_mode();
+				return 0;
+			}
+			scroll_query(p.cells);
+			x -= p.x+2*pad;
+			offset = query_left;
+			row = 0;
+		} else {
+			if (down && y < tab_height()) {
+				int size = tab_size(), index = first_tab+x/size;
+				if (index < tab_count && (index-first_tab+1)*size <= client_width) activate_tab(index);
+				return 0;
+			}
+			x -= text_origin();
+			y -= tab_height()+pad;
+			offset = left;
+			row = top + (y < 0 ? -1 : y/gpu.ch);
+			goal = -1;
+		}
+		if (down) { SetFocus(hwnd); SetCapture(hwnd); }
+		int col = offset + (x < 0 ? -1 : (x+gpu.cw/2)/gpu.cw);
+		Document *d = active_document();
+		move_caret(d, position_at(d, row, col), !down || (w & MK_SHIFT));
+		return 0;
+	}
+	case WM_LBUTTONUP: if (GetCapture() == hwnd) ReleaseCapture(); return 0;
+	case WM_MOUSEWHEEL: {
+		wheel += GET_WHEEL_DELTA_WPARAM(w);
+		if (palette) {
+			select_result(selected-3*(wheel/WHEEL_DELTA));
+			wheel %= WHEEL_DELTA;
+			return 0;
+		}
+		POINT mouse = {GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+		ScreenToClient(hwnd,&mouse);
+		if (mouse.y >= 0 && mouse.y < tab_height()) {
+			if (wheel/WHEEL_DELTA) cycle_tab(-wheel/WHEEL_DELTA);
+			wheel %= WHEEL_DELTA;
+			return 0;
+		}
+		top -= 3*(wheel/WHEEL_DELTA);
+		wheel %= WHEEL_DELTA;
+		top = max(-first_slot, min(top, doc.count-1-last_slot));
+		redraw();
+		return 0;
+	}
+	case WM_SIZE:
+		if (w == SIZE_MINIMIZED) animation_timer(FALSE);
+		if (gpu.cw && w != SIZE_MINIMIZED) {
+			rows = max(1, ((int)HIWORD(l)-tab_height()-2*pad)/gpu.ch);
+			update_scroll_limits();
+			client_width = LOWORD(l);
+			if (palette) select_result(selected);
+			redraw();
+		}
+		return 0;
+	case WM_SETFOCUS: if (gpu.cw) reset_blink(); return 0;
+	case WM_KILLFOCUS: KillTimer(hwnd, 1); high = 0; redraw(); return 0;
+	case search_finished: if (worker) poll_search(); return 0;
+	case python_finished: finish_python(); return 0;
+	case WM_TIMER:
+		if (w == 5) redraw();
+		else if (w == 4) continue_find_count();
+		else if (w == 3) poll_search();
+		else if (w == 2) {
+			check_document();
+			check_settings();
+			if (FAILED(gpu.frame_error)) redraw();
+		}
+		else if (w == 1) { blink = !blink; redraw(); }
+		return 0;
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		BeginPaint(hwnd, &ps);
+		RECT r;
+		GetClientRect(hwnd, &r);
+		if (gpu.swap && !IsIconic(hwnd) && r.right && r.bottom) {
+			HRESULT previous_error = gpu.frame_error;
+			// Let DXGI replace queued frames during bursts of input.
+			if (paint(r.right, r.bottom))
+				gpu.frame_error = IDXGISwapChain_Present(gpu.swap, 0, 0);
+			if (FAILED(gpu.frame_error) && previous_error != gpu.frame_error) {
+				wchar_t message[96];
+				swprintf_s(message, _countof(message), L"tkeditor frame failed (0x%08lX) at %ld x %ld\n",
+					(unsigned long)gpu.frame_error, r.right, r.bottom);
+				OutputDebugStringW(message);
+			}
+		}
+		EndPaint(hwnd, &ps);
+		return 0;
+	}
+	case WM_CLOSE: if (can_exit()) DestroyWindow(hwnd); return 0;
+	case WM_DESTROY: PostQuitMessage(0); return 0;
+	}
+	return DefWindowProcW(hwnd, msg, w, l);
+}
+
+static DWORD resolve_launch(const wchar_t *argument, wchar_t *file)
+{
+	file[0] = root[0] = 0;
+	if (!argument) return ERROR_SUCCESS;
+	if (!*argument) return ERROR_BAD_PATHNAME;
+	wchar_t directory[MAX_PATH], *leaf;
+	DWORD length = GetFullPathNameW(argument, MAX_PATH, directory, &leaf);
+	if (!length) return GetLastError();
+	if (length >= MAX_PATH) return ERROR_FILENAME_EXCED_RANGE;
+	DWORD attributes = GetFileAttributesW(directory);
+	if (attributes == INVALID_FILE_ATTRIBUTES) return GetLastError();
+	if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+		if (!leaf) return ERROR_BAD_PATHNAME;
+		wcscpy_s(file,MAX_PATH,directory);
+		*leaf = 0; // Keep the separator for files at a drive root.
+	}
+	if (!SetCurrentDirectoryW(directory)) return GetLastError();
+	length = GetCurrentDirectoryW(MAX_PATH,root);
+	if (!length) return GetLastError();
+	if (length >= MAX_PATH) return ERROR_FILENAME_EXCED_RANGE;
+	return ERROR_SUCCESS;
+}
+
+static DWORD parse_launch(const wchar_t *line, wchar_t *file)
+{
+	int argc;
+	wchar_t **argv = CommandLineToArgvW(line, &argc);
+	if (!argv) return GetLastError();
+	DWORD error = argc > 2 ? ERROR_BAD_ARGUMENTS : resolve_launch(argc == 2 ? argv[1] : NULL,file);
+	LocalFree(argv);
+	return error;
+}
+
+static void dispatch_editor_message(MSG *msg)
+{
+	BOOL key = msg->hwnd == window && (msg->message == WM_KEYDOWN || msg->message == WM_SYSKEYDOWN);
+	if (key && python_hotkey((UINT)msg->wParam,msg->lParam)) return;
+	// Dispatch Ctrl shortcuts without generating text such as Ctrl+I (Tab)
+	// or Ctrl+M (Enter). AltGr layouts need Ctrl+Alt translated normally.
+	if (!key || GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_MENU) < 0)
+		TranslateMessage(msg);
+	DispatchMessageW(msg);
+}
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
+{
+	(void)prev; (void)args;
+	SetProcessDPIAware();
+	wchar_t file[MAX_PATH];
+	if (!report(parse_launch(GetCommandLineW(),file))) return 1;
+	user_file(recent_path,L"recent.bin");
+	user_file(finder.file,L"preferences.ini");
+	load_find_options();
+	WNDCLASSEXW cls = {.cbSize = sizeof(cls), .lpfnWndProc = process, .hInstance = instance,
+		.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1)),
+		.hIconSm = LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+			GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED),
+		.hCursor = LoadCursorW(NULL, IDC_IBEAM), .lpszClassName = L"tkeditorWindow"};
+	if (!RegisterClassExW(&cls) || !init_document(&doc, NULL, 0)) return 1;
+	window = CreateWindowW(cls.lpszClassName, L"Untitled — tkeditor", WS_OVERLAPPEDWINDOW,
+		CW_USEDEFAULT, CW_USEDEFAULT, 1000, 720, NULL, NULL, instance, NULL);
+	if (!window || !init_renderer(window)) {
+		MessageBoxW(NULL, L"Could not initialize the window or Direct3D 11.", L"tkeditor", MB_ICONERROR);
+		shutdown_renderer();
+		destroy_document(&doc);
+		return 1;
+	}
+	RECT r;
+	GetClientRect(window, &r);
+	SendMessageW(window, WM_SIZE, SIZE_RESTORED, MAKELPARAM(r.right,r.bottom));
+	init_settings(root);
+	check_settings();
+	SetTimer(window, 2, 500, NULL);
+	if (*file) change_document(open_existing,file);
+	else if (*root) command(cmd_open);
+	ShowWindow(window, show);
+	reveal();
+	// Warm up only the interpreter, never execute a snippet on startup.
+	for (int i = 0; i < settings[0].snippet_count; ++i) {
+		if (!settings[0].snippets[i].python) continue;
+		start_python(TRUE);
+		break;
+	}
+	MSG msg;
+	while (GetMessageW(&msg, NULL, 0, 0) > 0) dispatch_editor_message(&msg);
+	shutdown_renderer();
+	// On exit an active exchange owns the pipes until process teardown.
+	if (!python_job.thread) close_python();
+	free_rules(&settings[0]);
+	free_rules(&settings[1]);
+	free(line_colors);
+	free(cursor_motion);
+	close_palette();
+	finish_search();
+	free_find();
+	free_tabs();
+	return 0;
+}

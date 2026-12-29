@@ -1,0 +1,33 @@
+
+
+# One ICU regular expression per line. Later matches override earlier ones.
+# Use null to restore the default text color.
+string: 0xCE9178;
+comment: 0x00CC00;
+"return|break|continue|goto": 0xAA55AA;
+indentation_display_size: 2;
+scroll_offset: 0.5;
+
+cursor_smoothness: 0.025;
+scroll_smoothness: 0.0625;
+
+# Run only on trusted selections. eval executes Python expressions.
+"python_Evaluate selection": """
+# hotkey: Ctrl+E
+if selection:
+    insert(eval(selection), select=True)
+"""
+
+"snippet_fori": """
+for(int $1 = 0; $1 < $2; $1 += 1) {
+	$0
+}
+"""
+
+add_symbol: "^struct [_\w]+";
+add_symbol: "^union [_\w]+";
+add_symbol: "^enum [_\w]+";
+add_symbol: "^data_enum\([_\w]+";
+add_symbol: "func [_\w]+.*";
+add_symbol: "// vvv+.*?vvv+";
+add_symbol: "// \^\^\^+.*?\^\^\^+";

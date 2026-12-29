@@ -1,0 +1,360 @@
+# tkeditor
+
+A tabbed Windows text editor written in C17. It uses Win32 for the window, dialogs, clipboard and input, and Direct3D 11 for rendering.
+
+## Build and run
+
+Use Windows 10 or 11 with the system ICU library (`icu.dll`), Visual Studio 2022 or Build Tools, the MSVC x64 C/C++ tools and the Windows SDK including `fxc.exe`, `icu.h` and `icu.lib`. From PowerShell in this directory, run
+
+```powershell
+.\build.bat
+.\tkeditor.exe
+```
+
+The script uses the current Visual Studio developer environment or locates one with `vswhere`. It compiles the shaders into headers and builds one C translation unit in `build\`. The Windows SDK resource compiler (`rc.exe`) embeds `tkeditor.ico` through `tkeditor.rc`. The icon includes ten sizes from 16 to 256 pixels for the window, taskbar and Explorer. After the build and any requested tests succeed, it copies `tkeditor.exe` to the project root. The executable needs no external icon, shader files or font atlas.
+
+Run `.\build.bat test` to rebuild and run the tests. They exercise range edits, selection restoration, undo branches, line indexing across 5,000 edits, tabs, surrogate pairs, UTF-8 round trips, empty files, invalid input and a locked destination. A hidden Win32 window receives typing and backspace messages. The test reads the rendered glyph back from Direct3D and checks resizing. The native dialogs and interactive clipboard behavior require manual testing.
+
+## Launch and browse files
+
+Pass one existing file to open it directly. Its parent folder becomes the working directory for Open File, Global Search and local settings. Pass a directory to open its searchable file list instead. Relative paths resolve from the launching shell. Quote paths containing spaces.
+
+```powershell
+.\tkeditor.exe .
+.\tkeditor.exe c:/temp
+.\tkeditor.exe "C:\My Projects"
+.\tkeditor.exe README.md
+.\tkeditor.exe "C:\My Projects\notes.txt"
+```
+
+With no argument, the editor opens an empty buffer and skips indexing. An invalid path or extra argument causes a startup error.
+
+To open files by double-clicking in Windows Explorer, right-click a file, choose **Open with** and select **Choose another app**. Browse to the project root's `tkeditor.exe` and choose **Always** for that file type. Repeat for other extensions as needed.
+
+## Settings
+
+The settings filename is `.tkeditor` for both global and project settings.
+
+Press **F1** and choose **Open Global Settings** for `.tkeditor` beside the executable or **Open Local Settings** for `.tkeditor` in the launch directory. Local settings require launching with a file or directory. If both locations coincide, both commands open the same file. If the file is missing, the editor displays a message and leaves the current document untouched. Neither command creates files.
+
+### Tab width
+
+Set the number of columns each tab occupies in `.tkeditor` beside the executable or in the launch directory. Use an unquoted key and a whole number from 1 to 31. The default is 4. The upper limit keeps column positions within the editor's integer range for maximum-length lines.
+
+```text
+indentation_display_size: 4;
+```
+
+Each tab always occupies the configured width, even after spaces or text. Each space occupies one column. At width 4, two spaces followed by one tab occupy six columns. Space-only indentation stays unchanged. Changing this setting affects rendering, caret movement, selection and mouse positioning without rewriting the document.
+
+The launch directory's value overrides the global value. Remove the local setting to inherit the global width. Changes reload on save, just like color rules.
+
+### Vertical scrolling
+
+Set `scroll_offset` in `.tkeditor` to a number from 0.0 to 1.0. Changes reload on save. A launch directory setting overrides the global value, including when set to zero.
+
+```text
+scroll_offset: 0.5;
+```
+
+At 0.0 (the default), scrolling starts when the caret would leave the window. At 0.5, the caret can move through the middle half of the window before scrolling starts. At 1.0, the active line stays centered, with blank space above or below the file when needed. The mouse wheel still lets you look away until you move the caret or edit text.
+
+### Cursor and scroll animation
+
+Set either duration in seconds in the global or local `.tkeditor` file. Both default to zero for instant movement. A local zero disables a global animation. Changes reload on save.
+
+```text
+cursor_smoothness: 0.5;
+scroll_smoothness: 0.15;
+```
+
+In this example the document caret takes half a second to reach its new position, and vertical scrolling takes 0.15 seconds. Each new movement starts from the current visual position. Typing, selections and navigation take effect immediately. Switching tabs snaps to the saved view.
+
+### Text colors
+
+Set built-in string and comment colors in either settings file. These colors take priority over regex matches within the corresponding text. A local value overrides the global value, and `null` uses the default text color.
+
+```text
+string: 0xCE9178;
+comment: 0x00CC00;
+```
+
+The editor recognizes single and double quotes and backslash escapes. Comment markers inside quotes stay part of the string, and quotes inside comments stay part of the comment. The editor uses the filename of each open or previewed file and updates the syntax after Save As.
+
+| Files | Line comments | Block comments |
+| --- | --- | --- |
+| C, C++, JavaScript, other slash-style languages, unknown extensions and untitled buffers | `//` | `/* ... */` |
+| Python, Ruby, Perl, R, Julia, shell scripts, PowerShell, YAML, TOML, CMake, Makefiles, Dockerfile, .tkeditor and other hash-style files | `#` | |
+| SQL | `--` | `/* ... */` |
+| Lua and Haskell | `--` | |
+
+This is a lightweight highlighter. Only block comments span lines. It does not parse language-specific raw strings, triple quotes or nested comments.
+
+Edit **`.tkeditor` beside `tkeditor.exe`** in the project root for global settings. If this file is missing, the build copies `.tkeditor.example` into place. Rebuilding preserves your changes. The supplied example rule colors both sequences red.
+
+```text
+"return|break": 0xFF0000;
+```
+
+For project overrides, put another **`.tkeditor` in the launch directory**. For example, running `tkeditor C:\work` loads `C:\work\.tkeditor` after the global rules. This example keeps `return` red, restores the normal color for `break`, and colors whole-word occurrences of `while` and `for` blue.
+
+```text
+# Project overrides
+"break": null;
+"\b(while|for)\b": 0x59BFFF;
+```
+
+- Use UTF-8, one quoted ICU regular expression per line, a colon, a six-digit `0xRRGGBB` color or `null`, and a semicolon. Blank lines and lines beginning with `#` are ignored. Write regex backslashes directly.
+- Patterns match case-sensitively by default, individually on each line. Use `(?i)` for case-insensitive matching. The entire match receives the color. Bare `return` also matches inside `returning`. Use `\breturn\b` to restrict it to a word.
+- Later matches win where they overlap. Local rules apply last, even if their regex differs from the global one. `null` restores the editor's default text color for the matched characters. Omit a local rule to inherit global colors.
+- Only the directory supplied at launch provides project settings. Opening a nested file leaves that directory unchanged. With no directory argument only global rules apply. If both files have the same path the editor reads it once.
+- Save changes to disk to reload them. The editor checks both paths every 500 ms, including while unfocused. An invalid file keeps its last valid rules and shows an error in the title bar. Fix and save it to retry. Deleting or emptying a settings file removes that layer.
+- The renderer applies regexes to visible lines and stores colors only for visible text. For multiline comments it caches one byte of state per line and invalidates the cache from the edited line onward. ICU matching has time and stack limits, so overly expensive patterns may stop matching partway through a line. Coloring never changes the saved document.
+
+### Snippets
+
+Press **Ctrl+O** or choose **Insert Snippet** from F1. Type a name and press Enter or click a result. Escape closes the picker without inserting anything. The global settings template includes `fori`.
+
+Define a snippet in either `.tkeditor` using a quoted key beginning with `snippet_`. The picker displays the rest of the name. A project definition replaces a global snippet of the same name. The picker updates when settings reload.
+
+```text
+"snippet_fori": """
+for(int $1 = 0; $1 < $2; $1 += 1) {
+	$0
+}
+"""
+```
+
+Put the closing triple quotes on their own line. A trailing semicolon is optional. Write the body directly, including any code quotes and indentation. The line containing `$0` above starts with one tab. Extra quotes around it would become part of the inserted code. The editor uses the document's line endings and adds the insertion line's indentation to each subsequent line. Inserting replaces the selection as one undoable edit.
+
+- Type `i` at the first stop to fill all three `$1` positions. Matching underlines show linked fields. Press Tab, type `count` at `$2`, then press Tab to reach `$0` inside the loop.
+- Tab visits positive numbers in ascending order. Shift+Tab goes back and selects the previous value. Each edit updates every occurrence of the active number in one undo step.
+- `$0` marks the final caret position and ends navigation. If omitted, the caret finishes at the end of the snippet. Use `$$` for a literal dollar sign.
+- Escape, moving outside the active field, or undo/redo ends linked editing. Escape keeps the inserted text. This format supports numbered stops, without VS Code variables, transforms or default-value syntax.
+
+### Python snippets
+
+Press **F1**, choose **Run Python Snippet**, filter by name and press **Enter**. Define scripts in either `.tkeditor` using the `python_` prefix and the same triple quotes as text snippets. Saving the settings reloads the picker and shortcuts. A local definition replaces the global script of the same name, including its shortcut.
+
+```text
+"python_Uppercase selection": """
+# hotkey: Ctrl+Shift+U
+insert(selection.upper(), select=True)
+"""
+
+"python_Evaluate selection": """
+if selection:
+    insert(eval(selection), select=True)
+"""
+
+"python_Insert location": """
+insert(f"{file_name or 'Untitled'} ({line_number} of {line_count})")
+"""
+
+"python_Open Notepad": """
+import subprocess
+subprocess.Popen(["notepad.exe"])
+"""
+```
+
+**Only run trusted scripts and evaluate trusted expressions.** Python runs with your permissions and can launch programs, read files and change them. The editor asks before running a project script, even from a shortcut. Selecting `1+1` and running **Evaluate selection** replaces it with a selected `2`. Python's `eval` can also execute arbitrary code.
+
+The optional first line `# hotkey: Ctrl+Shift+U` binds a shortcut while the document has focus. Use Ctrl or Alt with a letter or digit, optionally adding Shift, or use F1 through F24 with optional modifiers. Alt+F4 is reserved. Script bindings take priority over built-in editor shortcuts. If a shortcut is assigned twice, the last effective definition wins, with local settings taking priority.
+
+Each run receives a snapshot of the current document.
+
+| Python value | Meaning |
+| --- | --- |
+| `selection` | Text selected by the primary cursor, or an empty string |
+| `text` | Entire buffer including unsaved edits and original line endings |
+| `selection_start`, `selection_end`, `cursor` | Zero-based Python string offsets. `text[selection_start:selection_end]` equals `selection` |
+| `file_path`, `file_name` | Absolute path and filename, both empty for an untitled document |
+| `current_line`, `lines` | The caret's line and a list of all lines without line endings |
+| `line_number`, `line_count`, `column` | One-based line number, total lines including a trailing empty line, and one-based character column. A tab counts as one character |
+
+Call `insert(value, select=False)` once to replace the primary selection or insert at the caret. Values are converted to strings. Passing `select=True` selects the inserted text. The edit follows the document's newline convention, returns to one cursor and takes one undo step. Saving remains manual. Omitting `insert` leaves the document alone.
+
+Python 3 must be available on PATH through `python.exe`, `py.exe` or `python3.exe`. The editor reports missing Python and script errors. When global settings contain Python snippets, the editor starts the interpreter in the background on launch. Otherwise it starts on first use. Snippets run only when invoked.
+
+The editor reuses one Python process in isolated mode (`-I`) and exchanges text through pipes. Each run starts in the editor's working directory with fresh script variables. Imported modules and process-wide changes can persist between runs. Restart the editor for a fresh interpreter. If Python exits unexpectedly, the next invocation starts it again.
+
+One snippet runs at a time. Output from `print` doesn't edit the document. An exception discards the pending edit. If you switch documents, change the text or selection, or open a palette before the result arrives, the editor skips the edit.
+
+## Command palette
+
+**F1** opens a centered list of commands over the document. It includes Open File, Find, Find Next, Find Previous, Global Search, Go to Line, Insert Snippet, New File, Save, Save As, Close File, Undo, Redo, Cut, Copy, Paste, Select All and Exit.
+
+### Tabs
+
+Opening a file adds a tab or activates the existing tab for that full path. This includes Ctrl+I, search results and settings files. The first file replaces the untouched startup buffer. **New File** creates a blank tab. Each tab keeps its edits, undo history, selections, cursors, snippet stops and scroll position. Global Search and All Files symbol searches include unsaved edits in indexed files across tabs.
+
+Click a tab, scroll the wheel over the tab strip, or use **Ctrl+Page Up** and **Ctrl+Page Down** to cycle through tabs. Navigation wraps at both ends.
+
+A dot marks unsaved changes. Clicking anywhere on a tab, including the dot, selects it. **Ctrl+W** or **Close File** closes the active tab. Closing the last tab leaves an empty buffer. Closing a modified tab lets you save, discard or cancel. Exiting checks every modified tab.
+
+**Ctrl+I** or **Switch Between Header and Source** in F1 opens a file with the same base name in the current file's directory. It checks the following extensions in order and leaves the document untouched if neither exists.
+
+| Current file | First choice | Second choice |
+| --- | --- | --- |
+| `.cpp` | `.hpp` | `.h` |
+| `.c` | `.h` | `.hpp` |
+| `.h` | `.c` | `.cpp` |
+| `.hpp` | `.cpp` | `.c` |
+
+**Ctrl+G** opens Go to Line. Enter a line number from the gutter and press Enter to move to the start of that line. Invalid numbers keep the input open for correction. Escape cancels without changing the caret, selection or scroll position.
+
+**Ctrl+P** goes directly to Open File. With a launch directory, an empty query lists files most recently opened in this editor first, followed by unopened files in alphabetical order. Clearing the query restores this order. Without a launch directory, Open File uses the Windows file dialog.
+
+Successful opens from either the palette or the Windows dialog update the history. Saving, previewing search results and opening a file in another program leave the order unchanged. History persists across restarts in `%LOCALAPPDATA%\tkeditor\recent.bin`. Delete that file to clear it. Tracking begins with this version.
+
+Type or paste with Ctrl+V to filter. Matching ignores case and accepts either slash direction. Letters can be separated, so `rdm` finds `README.md`. Exact names and filename prefixes rank above other consecutive matches, followed by matches with gaps. Matching letters are highlighted.
+
+Open File, Find, Global Search, Go to Line, Insert Snippet and command search share the document's editing controls, including Ctrl+Left/Right, Ctrl+Backspace/Delete, Shift selection, mouse dragging, Select All, cut, copy, paste, undo and redo. Each field has its own temporary selection and undo history. Closing it discards that history and leaves the document's editing history intact.
+
+Fields accept one line of up to 259 UTF-16 code units. Enter confirms the input. Tab inserts nothing. Pasting stops at the first tab, line break or other control character. These shortcuts apply to the editor's own fields. Native Windows file dialogs use Windows controls.
+
+The search input stays fixed as the results list grows or shrinks below it. Use Up, Down, Page Up, Page Down or the mouse wheel to move through results. **Ctrl+Home** selects the first result and **Ctrl+End** selects the last. **Home** and **End** move to the start and end of the input. Hold Shift to select text. When there are no results, Ctrl+Home and Ctrl+End also move within the input. Press Enter or click a row to run it. Escape or a click outside the palette dismisses it without changing the document.
+
+Open File scans filenames synchronously each time it opens, so large directory trees can delay it. It skips directory junctions and directory symlinks to prevent loops. A partial index hint means some paths were inaccessible or too long. Closing the palette releases the index.
+
+Tests cover argument parsing, quoted folders with spaces, empty directories, palette shortcuts, command execution, fuzzy ranking, dismissal and opening nested Unicode paths by keyboard and mouse. Single-line editing tests use a private clipboard buffer to avoid changing the system clipboard.
+
+When results extend beyond the visible list, a slim scrollbar appears on the right in the command palette, Open File, Insert Snippet and Global Search. Its position shows how far through the list you are. Its length reflects the fraction of results in view. The bar is a visual indicator only.
+
+Across all searchable lists, matches with gaps appear dimmer. Consecutive matches stay bright regardless of capitalization. Empty queries and regex searches keep the normal brightness.
+
+### Find in the current document
+
+Press **Ctrl+F** and type to see a live count of non-overlapping matches in the current document. Editing the query, browsing history and changing options update the count without moving the caret, selection or viewport. Press **Enter** to select the first match from the beginning of the document. Escape dismisses the dialog. An invalid expression or a search with no results leaves it open with a message.
+
+Use **F3** for the next match or **Shift+F3** for the previous one. Both wrap around the file. The editor selects the match and centers its starting line vertically where possible. A zero-width regex match places the caret at the matching position. With no submitted search yet, F3 opens Find.
+
+Click an option or use its shortcut. All three are off by default.
+
+| Option | Key | Effect |
+| --- | --- | --- |
+| Match case | F2 | Distinguishes `Foo` from `foo` |
+| Whole word | F4 | Excludes `foo` in `foobar` and uses the same word characters as Ctrl+Left/Right |
+| Regex | F5 | Interprets the query as an ICU regular expression with multiline anchors |
+
+**Up** and **Down** cycle through submitted queries. Reopening Find selects the last query for easy replacement. The query and history stay in memory for this session only. The three options persist in `%LOCALAPPDATA%\tkeditor\preferences.ini`. F3 uses the last submitted options until Enter starts another search.
+
+### Go to Symbol
+
+Press **Ctrl+Shift+O** or choose **Go to Symbol** from F1. Define symbols in either `.tkeditor` with one ICU regular expression per line. For example, these rules list `struct Point` and `enum Color` by their full matched text.
+
+```text
+add_symbol: "\bstruct\s+\w+";
+add_symbol: "\benum\s+\w+";
+```
+
+Use `\w+` to match a whole identifier. To list only the name in declarations like `struct Point`, use `add_symbol: "(?<=\bstruct )\w+";`. Rules run on each line, so they can also match references or comments. Global and local rules combine and reload on save. Empty matches are ignored and identical spans appear once.
+
+The dialog starts in **Current file** mode, including unsaved edits and untitled buffers. Press **F2** or click the scope label to switch to **All files** in the launch directory and its subdirectories. The editor remembers the scope in `%LOCALAPPDATA%\tkeditor\preferences.ini` across launches. All files requires launching with a file or directory.
+
+An empty query lists all symbols in file and line order. Typing fuzzy-filters the matched text only, without rescanning the files. Use the arrow keys to preview a result, **Enter** to jump to the beginning of the symbol, and **Escape** to cancel.
+
+Go to Symbol remembers its query and selection for the current session independently of Global Search. Reopening selects the query text so typing replaces it. The editor restores the symbol by name, file, line and character offset. If it disappeared, the editor walks backward through the previous result order to find the nearest surviving symbol. If none remain, it selects the first result.
+
+### Global Search
+
+The centered search dialog uses roughly 90% of the window's width and height. The results list and preview share the space below the input about equally and resize with the window.
+
+Press **Ctrl+Shift+F** or choose **Global Search** from F1. Type to search file contents throughout the same directory tree as Open File. Launch with a directory such as `tkeditor.exe .` to enable it. Reopening a saved query or switching modes starts the background scan immediately. Typing waits for a 40 ms pause to group consecutive edits. The worker notifies the window as soon as the results are ready. For an indexed file already open in the editor, search includes unsaved edits.
+
+- **Fuzzy** is the default. Letters match in order on one line, ignoring case. Consecutive matches rank first, with bonuses for word boundaries and exact case. For example, `getid` finds both `getId` and `get_user_id`.
+- **F2** or a click on the mode label switches between fuzzy and ICU regex search. Regex runs on each line and is case-sensitive by default. Try `(?i)\b(todo|fixme)\b` to find either word in any case. Whole-line regex matches rank first.
+
+Each non-overlapping occurrence has its own row showing the relative path, line and display column, both numbered from 1. Use arrow keys, Page Up/Down, the mouse wheel or a click to select a result. The preview centers its line and highlights the match. **Enter** opens the file at the start of the match. **Escape** cancels the search.
+
+Global Search remembers the query, fuzzy or regex mode, and selected occurrence for the current editor session. Reopening selects the query text so typing replaces it. The editor rescans the directory and restores the occurrence by relative path, line and character offset. If it disappeared, the editor walks backward through the previous ranking to find the nearest surviving earlier result. If none remain, it selects the first new result. Pressing Enter during the scan opens the restored selection when ready.
+
+Each search enumerates the directory again. Up to four threads scan files in parallel. The loader checks the first 4 KiB for NUL bytes so it can reject most binary files without reading them in full. Search keeps up to 64 MiB of decoded text and line indexes in memory for reuse across queries and previews. File metadata and result lists use additional memory. Files outside the cache budget are still searched.
+
+The cache uses the relative path, file size and last write time to detect changes. An external edit that preserves both size and timestamp can leave stale results until the editor restarts. The active document always uses its current contents.
+
+The skipped count includes inaccessible paths, unsupported files such as binary data, and files where regex execution exceeded its limits. Tests cover parallel ranking, cache refresh, repeated occurrences, regex errors, cancellation, previews, unsaved edits and jumping to a match after tabs and Unicode characters.
+
+## Editing controls
+
+Ctrl shortcuts run without inserting control characters. Ctrl+I and Ctrl+M no longer act as Tab or Enter in the document, snippet fields or dialogs. Ctrl+Alt remains available for AltGr text input.
+
+The left gutter shows line numbers starting at 1, including blank lines. It highlights the caret's line, stays fixed during horizontal scrolling and widens as the document grows.
+
+| Action | Shortcut |
+| --- | --- |
+| Exit | Alt+F4 |
+| Save the current file or choose a name for an untitled document | Ctrl+S |
+| Undo / redo | Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z |
+| Select all | Ctrl+A |
+| Add the next occurrence of the selection | Ctrl+D |
+| Move the active selection to the next occurrence | Ctrl+K |
+| Add cursors to selected line ends | Ctrl+Shift+L |
+| Delete the current line or selected lines without changing the clipboard | Ctrl+X |
+| Cut selection / copy / paste | F1 → Cut / Ctrl+C / Ctrl+V |
+| Move the caret | Arrows, Home, End, Page Up, Page Down |
+| Toggle between the first non-whitespace character and the line start | Home |
+| Move to the previous or next word boundary | Ctrl+Left / Ctrl+Right |
+| Jump across a block of lines | Ctrl+Up / Ctrl+Down |
+| Go to the start or end of the document | Ctrl+Home / Ctrl+End |
+| Go to a line by number | Ctrl+G |
+| Extend selection | Shift with navigation keys, Shift+click or drag |
+| Insert a newline with matching indentation | Enter |
+| Insert a tab | Tab |
+| Delete before or after the caret | Backspace / Delete |
+| Delete to the previous or next word boundary | Ctrl+Backspace / Ctrl+Delete |
+| Scroll vertically | Mouse wheel |
+
+Select some text and press **Ctrl+D** to add the next matching occurrence to your selection. With a single cursor and no selection, the first press selects the word at the cursor. **Ctrl+K** moves only the active selection to the next match. For example, with occurrences 1 and 2 selected, Ctrl+K leaves 1 and 3 selected. Both shortcuts match literal text with the same capitalization, wrap at the end of the document and skip existing selections. If no unused match remains, the selection stays unchanged. F1 lists these commands as **Add Next Occurrence** and **Skip Current Occurrence**.
+
+Press **Ctrl+Shift+L** or choose **Add Cursors to Line Ends** from F1 to place a cursor at the end of each selected line, including blank and partially selected lines. A selection ending at column 1 leaves that final line out. With no selection, the cursor moves to the current line's end.
+
+Typing, pasting, deleting, navigating and Shift selection apply at every cursor. Copy joins selections with line breaks. Paste inserts the same clipboard text at every cursor. Enter uses each line's own indentation. Overlapping selections merge. **Escape** keeps the active cursor. After Ctrl+D or Ctrl+K this is the most recently selected match. Clicking in the document, selecting all, inserting a snippet or jumping to a location also returns to one cursor. Each multi-cursor edit takes one undo step. Undo restores all cursors and selections from before the edit. Redo restores their positions after the edit, including any merged cursors.
+
+Enter copies the current line's leading tabs and spaces exactly, including mixed indentation. Splitting inside the indentation copies only the whitespace before the caret. Undo removes the newline and its automatic indentation together.
+
+Press Enter between adjacent braces in `{}` to expand the block. The caret lands on a new line indented one extra tab. The closing brace moves to its own line at the original indentation. Undo and redo treat the expansion as one edit.
+
+Ctrl+X deletes every line touched by the selection, including partially selected lines. If the selection ends at the start of a line, that line stays. With no selection, Ctrl+X deletes the caret's line. F1 → Delete Line runs the same command. One undo restores all deleted lines and the original selection. In single-line palette fields, Ctrl+X still cuts the selection.
+
+Home skips leading spaces and tabs. If the caret is already at the first text character or the line is blank, Home moves to the start of the line. Shift+Home uses the same destinations while keeping the selection anchor fixed.
+
+Ctrl+Left and Ctrl+Right use the same word boundaries as Ctrl+Backspace and Ctrl+Delete. Hold Shift while moving to extend or shrink the selection. Unicode letters, digits and combining marks form words. Spaces and tabs form a separate group. Underscores, periods, other punctuation, symbols and line endings each count as one step. With a selection, either deletion shortcut deletes only the selected text.
+
+Ctrl+Up and Ctrl+Down look at the adjacent line in the direction of travel. If it is blank, the caret skips all consecutive blank lines and lands on the first line of text. If it contains text, the caret skips consecutive text lines and lands on the first blank line. Spaces and tabs alone count as blank. If there is no destination, the caret moves to the start or end of the document. The caret remembers its preferred column across short lines. Hold Shift to extend the selection from its original anchor.
+
+A leading asterisk in the title marks unsaved edits. Canceling a save or encountering a save error keeps the document open. In Save As, type the desired extension in the filename. A path already open in another tab cannot be overwritten with Save As.
+
+The editor checks the active file's identity, size and last write time every 500 ms and when switching to its tab. With no unsaved edits, it automatically reloads external changes and keeps the primary selection at the same lines and columns where possible. Loading different text clears undo history, extra cursors and active snippet stops. If the file is temporarily unavailable or unreadable, the editor keeps the current text and retries.
+
+With unsaved edits, the editor keeps your buffer and checks again when you save. If the file changed on disk, choose **Yes** to overwrite it with your edits, **No** to discard your edits and load the external version, or **Cancel** to leave both versions untouched. If another program deleted the file, saving asks whether to recreate it.
+
+## Files and limits
+
+- UTF-8 with or without a byte order mark. New documents use CRLF without a mark. Existing LF and CRLF endings are preserved, including mixed endings. Enter and paste follow the first newline in the file.
+- When text without a byte order mark fails UTF-8 validation, the editor tries Windows-1252. It preserves that encoding on save and asks before switching to UTF-8 if an edit contains characters Windows-1252 cannot represent. Global Search and Go to Symbol use the same decoding rules.
+- Malformed UTF-8 with a UTF-8 byte order mark, embedded NULs and standalone carriage returns are rejected. The document limit is 67,108,864 UTF-16 code units. Paths use Win32 MAX_PATH buffers and must leave room for a temporary suffix.
+- Saving writes and flushes a sibling temporary file and renames it over the destination. This requires directory write access. Replacement can change file metadata and break hard links.
+- Text uses one fixed-width cell per Unicode code point with a configurable width for tabs. The editor keeps CRLF and surrogate pairs together. Complex shaping, grapheme clusters, bidirectional layout and word wrap are outside this version. Some characters may be clipped or unavailable in the font.
+
+## Implementation
+
+The renderer clears each frame to an opaque background and preserves that opacity while blending glyphs. The flip-model swap chain uses `Present(0, 0)` so newer frames can replace queued frames during rapid typing. The editor still renders only on demand. A failed resize, render target setup or vertex upload skips presentation. The editor retries on the next repaint or 500 ms settings tick. A new Direct3D failure code and client size go to the debugger through `OutputDebugStringW`. Persistent device loss may still require restarting the editor.
+
+The hidden-window tests compare 32 frames across caret blinks, check that only the caret changes, exercise repeated typing and deletion, and force a failed resize followed by recovery. These tests inspect the application's frames before desktop composition. They cannot detect a display driver or compositor glitch after presentation.
+
+Use one tab per indentation level in C sources, headers, shaders and the build script.
+
+- `tkeditor.c` owns the Win32 message loop, view, input and commands. Repainting is event-driven. The caret timer runs while focused.
+- `snippets.h` expands the selected template, tracks numbered stops in document order and applies linked changes through the document's range replacement and undo code. Active stops are independent of settings reloads.
+- `cursors.h` creates and merges ordered cursor ranges. Multi-cursor edits and linked snippets share the batch replacement code in `document.h`. Undo stores the full span between the first and last edit, so edits across many lines can use more memory.
+- `palette.h` defines the action list, ranking, result navigation and Direct3D overlay. The active input field uses a separate `Document` with the shared editing handlers in `tkeditor.c`. Only visible results need match highlights.
+- `find.h` handles current-document matching, navigation, session history and persistent Find options.
+- `search.h` distributes files across background threads, caches decoded text and merges per-file matches by score. Equal scores retain path, line and character order. It also manages previews and jump destinations.
+- `document.h` stores contiguous UTF-16 text and line start offsets. Binary search maps offsets to rows. Edits move the suffix and update affected offsets. This favors simple reads and fast appends. Edits near the start of large files and navigation along very long lines can be slow. Undo stores changed text and selection positions per operation until the document closes. A new edit discards redo history.
+- `files.h` converts UTF-8 and Windows-1252 files to and from the editor's UTF-16 buffer. Open builds a replacement document before releasing the old one.
+- `settings.h` loads global and project tab widths and compiles color rules using Windows ICU. Tests cover mixed indentation, precedence, resets, invalid edits, deletion, horizontal clipping and rendered color readback.
+- `index.h` walks directories with Win32 file enumeration, stores relative paths in one UTF-16 buffer and sorts entries containing path offsets, sizes and last write times.
+- `recent.h` stores absolute UTF-16 paths in most-recent-first order. The picker looks them up in the current directory index, so absent files never appear. The history contains no document contents.
+- `render.h` and `text.hlsl` draw instanced quads for visible text, highlights and the caret. GDI rasterizes Consolas at the startup DPI into a single reusable bitmap on cache misses. Direct3D caches 1,023 glyphs and one solid mask in a 32 by 32 atlas. A fixed pixel size keeps the atlas simple and avoids an msdf-atlas-gen build dependency. Revisit distance fields if continuous zoom becomes a goal. The renderer requests feature level 11.0 and falls back to WARP software rendering.
+- `tests.c` builds a separate console test executable using the same implementation.

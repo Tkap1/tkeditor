@@ -1,0 +1,234 @@
+#pragma once
+
+enum { find_case = 1, find_word = 2, find_regex = 4 };
+static struct {
+	wchar_t file[MAX_PATH];
+	UINT options, active;
+	wchar_t **terms;
+	int count, index, matches, steps;
+	URegularExpression *pattern, *counter;
+	const wchar_t *message;
+} finder;
+
+static void update_find_count(void);
+
+static void stop_find_count(void)
+{
+	if (!finder.counter) return;
+	KillTimer(window,4);
+	uregex_close(finder.counter);
+	finder.counter = NULL;
+}
+
+static void load_find_options(void)
+{
+	symbols_all = *finder.file && GetPrivateProfileIntW(L"Symbols",L"AllFiles",0,finder.file) != 0;
+	finder.options = *finder.file ? GetPrivateProfileIntW(L"Find",L"Options",0,finder.file) & 7 : 0;
+}
+
+static void toggle_find(UINT option)
+{
+	finder.options ^= option;
+	wchar_t value[] = {(wchar_t)('0'+finder.options),0};
+	update_find_count();
+	if (!*finder.file || !WritePrivateProfileStringW(L"Find",L"Options",value,finder.file))
+		finder.message = L"Could not save search options";
+	redraw();
+}
+
+static void free_find(void)
+{
+	stop_find_count();
+	if (finder.pattern) uregex_close(finder.pattern);
+	for (int i = 0; i < finder.count; ++i) free(finder.terms[i]);
+	free(finder.terms);
+	memset(&finder,0,sizeof(finder));
+}
+
+// Keep submitted searches in most-recent-first order, in memory only.
+static BOOL remember_find(void)
+{
+	int i = 0;
+	while (i < finder.count && wcscmp(finder.terms[i],query.text)) ++i;
+	if (i == finder.count) {
+		wchar_t **terms = realloc(finder.terms,(i+1)*sizeof(*terms));
+		if (!terms) return FALSE;
+		finder.terms = terms;
+		terms[i] = _wcsdup(query.text);
+		if (!terms[i]) return FALSE;
+		++finder.count;
+	}
+	wchar_t *term = finder.terms[i];
+	memmove(finder.terms+1,finder.terms,i*sizeof(term));
+	finder.terms[0] = term;
+	finder.index = 0;
+	return TRUE;
+}
+
+static void cycle_find(BOOL older)
+{
+	if (!finder.count) return;
+	int i = finder.index+(older ? 1 : -1);
+	if (i < 0) i = finder.count-1;
+	if (i >= finder.count) i = 0;
+	const wchar_t *term = finder.terms[i];
+	if (!replace_range(&query,0,query.length,term,(int)wcslen(term))) {
+		report(ERROR_OUTOFMEMORY);
+		return;
+	}
+	query.anchor = 0;
+	query_left = 0;
+	finder.index = i;
+	update_find_count();
+	reset_blink();
+}
+
+// ICU's built-in time limit accumulates across findNext calls. Limit work
+// between matches instead, so many cheap matches can still be counted.
+static UBool U_CALLCONV limit_find(const void *context, int32_t steps)
+{
+	(void)context;
+	(void)steps;
+	return ++finder.steps < 10;
+}
+
+static BOOL advance_find(URegularExpression *pattern, UErrorCode *status)
+{
+	finder.steps = 0;
+	return uregex_findNext(pattern,status);
+}
+
+static URegularExpression *compile_find(void)
+{
+	if (!query.length) return NULL;
+	UINT flags = finder.options & find_regex ? UREGEX_MULTILINE : UREGEX_LITERAL;
+	if (!(finder.options & find_case)) flags |= UREGEX_CASE_INSENSITIVE;
+	URegularExpression *pattern = compile_regex(query.text,query.length,flags);
+	if (!pattern) { finder.message = L"Invalid regular expression"; return NULL; }
+	UErrorCode status = U_ZERO_ERROR;
+	if (finder.options & find_regex) uregex_setMatchCallback(pattern,limit_find,NULL,&status);
+	uregex_setTimeLimit(pattern,0,&status);
+	if (U_FAILURE(status)) {
+		uregex_close(pattern);
+		finder.message = L"Could not initialize search";
+		return NULL;
+	}
+	return pattern;
+}
+
+static BOOL submit_find(void)
+{
+	URegularExpression *pattern = compile_find();
+	if (!pattern) return FALSE;
+	if (!remember_find()) {
+		uregex_close(pattern);
+		report(ERROR_OUTOFMEMORY);
+		return FALSE;
+	}
+	if (finder.pattern) uregex_close(finder.pattern);
+	finder.pattern = pattern;
+	finder.active = finder.options;
+	return TRUE;
+}
+
+static BOOL read_find_match(URegularExpression *pattern, UINT options, int *a, int *b, UErrorCode *status)
+{
+	int start = uregex_start(pattern,0,status);
+	int end = uregex_end(pattern,0,status);
+	if (U_FAILURE(*status)) return FALSE;
+	// The caret cannot split CRLF or a UTF-16 surrogate pair.
+	if ((start && paired(doc.text[start-1],doc.text[start])) ||
+		(end && paired(doc.text[end-1],doc.text[end]))) return FALSE;
+	if (options & find_word) {
+		if (start && word_class(&doc,previous(&doc,start)) == 2) return FALSE;
+		if (end < doc.length && word_class(&doc,end) == 2) return FALSE;
+	}
+	*a = start;
+	*b = end;
+	return TRUE;
+}
+
+static BOOL next_find_match(int *a, int *b, UErrorCode *status)
+{
+	while (advance_find(finder.pattern,status))
+		if (read_find_match(finder.pattern,finder.active,a,b,status)) return TRUE;
+	return FALSE;
+}
+
+// Keep the draft independent of F3. Yield between batches on dense searches
+// so the input can change or close without waiting for the entire count.
+static void continue_find_count(void)
+{
+	if (!finder.counter) return;
+	LARGE_INTEGER start, now, frequency;
+	QueryPerformanceFrequency(&frequency);
+	QueryPerformanceCounter(&start);
+	UErrorCode status = U_ZERO_ERROR;
+	int a, b, steps = 0;
+	while (advance_find(finder.counter,&status)) {
+		if (read_find_match(finder.counter,finder.options,&a,&b,&status)) ++finder.matches;
+		if (++steps % 512) continue;
+		QueryPerformanceCounter(&now);
+		if (now.QuadPart-start.QuadPart >= frequency.QuadPart/250 && SetTimer(window,4,10,NULL)) return;
+	}
+	if (U_FAILURE(status)) finder.message = L"Search exceeded regex limits";
+	stop_find_count();
+	redraw();
+}
+
+static void update_find_count(void)
+{
+	stop_find_count();
+	finder.matches = 0;
+	finder.message = NULL;
+	finder.counter = compile_find();
+	if (!finder.counter) return;
+	UErrorCode status = U_ZERO_ERROR;
+	uregex_setText(finder.counter,doc.text,doc.length,&status);
+	if (U_FAILURE(status)) {
+		finder.message = L"Could not count matches";
+		stop_find_count();
+		return;
+	}
+	continue_find_count();
+}
+
+static void find_in_document(BOOL first, BOOL backward)
+{
+	assert(finder.pattern);
+	UErrorCode status = U_ZERO_ERROR;
+	uregex_setText(finder.pattern,doc.text,doc.length,&status);
+	int lo = min(doc.anchor,doc.cursor), hi = max(doc.anchor,doc.cursor);
+	int a = -1, b = -1;
+	if (backward) {
+		int start, end;
+		while (next_find_match(&start,&end,&status)) {
+			// With no earlier match, continue to the last one for wraparound.
+			if (a >= 0 && a < lo && b <= lo && (start >= lo || end > lo)) break;
+			a = start;
+			b = end;
+		}
+	} else {
+		if (!first && hi) uregex_reset(finder.pattern,hi,&status);
+		BOOL found = next_find_match(&a,&b,&status);
+		// Skip a zero-width match at the caret, but allow a nonempty
+		// match there after typing over the previous selection.
+		if (!first && found && lo == hi && a == hi && b == hi)
+			found = next_find_match(&a,&b,&status);
+		if (!first && !found && U_SUCCESS(status)) {
+			uregex_reset(finder.pattern,0,&status);
+			next_find_match(&a,&b,&status);
+		}
+	}
+	// Release ICU's reference before the next edit can reallocate the buffer.
+	UErrorCode reset = U_ZERO_ERROR;
+	uregex_setText(finder.pattern,L"",0,&reset);
+	if (U_FAILURE(status) || a < 0) {
+		if (!palette) show_palette(find_palette);
+		finder.message = U_FAILURE(status) ? L"Search exceeded regex limits" : L"0 matches";
+		redraw();
+		return;
+	}
+	if (palette) close_palette();
+	center_selection(a,b);
+}

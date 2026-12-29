@@ -1,0 +1,32 @@
+indentation_display_size: 4;
+scroll_offset: 0.0;
+cursor_smoothness: 0.0;
+scroll_smoothness: 0.0;
+
+# Go to Symbol (Ctrl+Shift+O). Each match becomes a searchable entry.
+add_symbol: "\bstruct\s+\w+";
+add_symbol: "\benum\s+\w+";
+
+# One ICU regular expression per line. Later matches override earlier ones.
+# Use null to restore the default text color.
+"return|break": 0xFF0000;
+string: 0xCE9178;
+comment: 0x00CC00;
+
+# F1 > Run Python Snippet. The hotkey line is optional.
+"python_Uppercase selection": """
+# hotkey: Ctrl+Shift+U
+insert(selection.upper(), select=True)
+"""
+
+# Run only on trusted selections. eval executes Python expressions.
+"python_Evaluate selection": """
+if selection:
+    insert(eval(selection), select=True)
+"""
+
+"snippet_fori": """
+for(int $1 = 0; $1 < $2; $1 += 1) {
+	$0
+}
+"""

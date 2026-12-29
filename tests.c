@@ -1,0 +1,2021 @@
+#include "render.h"
+// Count submissions while still presenting through the real swap chain.
+static int submissions, synced_submissions;
+#undef IDXGISwapChain_Present
+#define IDXGISwapChain_Present(s, sync, flags) (++submissions, synced_submissions += !!(sync), (s)->lpVtbl->Present(s, sync, flags))
+// Exercise the real clipboard conversion and editing paths without replacing
+// the user's Windows clipboard.
+static HGLOBAL test_clipboard;
+#define OpenClipboard(owner) TRUE
+#define EmptyClipboard() ((test_clipboard = GlobalFree(test_clipboard)) == NULL)
+#define SetClipboardData(format, data) (test_clipboard = (data))
+#define GetClipboardData(format) test_clipboard
+#define CloseClipboard() ((void)0)
+#include <assert.h>
+#include <stdio.h>
+static const wchar_t *expected_message;
+static const wchar_t *expected_detail;
+static int message_reply = IDOK;
+static int test_message(const wchar_t *message)
+{
+	if (expected_detail) {
+		assert(wcsstr(message,expected_detail));
+		expected_detail = NULL;
+	} else {
+		if (!expected_message) fwprintf(stderr,L"Unexpected dialog: %s\n",message);
+		assert(expected_message && !wcscmp(message, expected_message));
+	}
+	expected_message = NULL;
+	return message_reply;
+}
+#define MessageBoxW(owner, message, caption, flags) test_message(message)
+#include "tkeditor.c"
+
+static void editing(void)
+{
+	Document d;
+	assert(init_document(&d, L"a\r\nb\tc\n", 7));
+	assert(d.count == 3 && line_end(&d, 0) == 1 && d.lines[2] == 7);
+	assert(previous(&d, 3) == 1 && following(&d, 1) == 3);
+	assert(position_at(&d, 1, 5) == 5 && column_of(&d, 5) == 5);
+	d.anchor = 5;
+	d.cursor = 1;
+	assert(replace_range(&d, 1, 5, L"\n\n", 2));
+	assert(!wcscmp(d.text, L"a\n\nc\n") && d.count == 4 && d.lines[3] == 5);
+	history(&d, FALSE);
+	assert(d.cursor == 1 && d.anchor == 5 && d.revision == d.saved);
+	assert(!wcscmp(d.text, L"a\r\nb\tc\n"));
+	history(&d, TRUE);
+	assert(!wcscmp(d.text, L"a\n\nc\n"));
+	d.saved = d.revision;
+	history(&d, FALSE);
+	assert(replace_range(&d, 0, d.length, L"\U0001F600", 2));
+	assert(!d.redo && d.revision != d.saved && d.count == 1);
+	assert(previous(&d, 2) == 0 && following(&d, 0) == 2);
+	for (int i = 0; i < 5000; ++i) {
+		int a = rand() % (d.length+1), b = min(a+2,d.length);
+		if (!i) { a = 0; b = 2; }
+		assert(replace_range(&d, a, b, L"x\ny\n", rand()%5));
+		int count = 1;
+		for (int j = 0; j < d.length; ++j)
+			if (d.text[j] == '\n') { assert(count < d.count && d.lines[count] == j+1); ++count; }
+		assert(count == d.count);
+	}
+	destroy_document(&d);
+	puts("Editing passed");
+}
+
+static DWORD save_file(Document *d, const wchar_t *name)
+{
+	FileVersion current, saved;
+	DWORD error = file_version(name, &current);
+	if (error && error != ERROR_FILE_NOT_FOUND) return error;
+	return save_version(d, name, error ? NULL : &current, &saved);
+}
+
+static void file_io(void)
+{
+	wchar_t name[MAX_PATH];
+	assert(GetTempFileNameW(L"build", L"edt", 0, name));
+	Document d;
+	assert(init_document(&d, NULL, 0));
+	assert(!load_file(&d, name) && !d.length);
+	assert(!save_file(&d, name));
+	const wchar_t sample[] = L"España\n水\r\n\U0001F600";
+	assert(replace_range(&d, 0, 0, sample, (int)wcslen(sample)));
+	d.bom = TRUE;
+	assert(!save_file(&d, name) && d.saved == d.revision);
+	assert(!load_file(&d, name) && d.bom && !d.crlf && !wcscmp(sample, d.text));
+	HANDLE lock = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	assert(lock != INVALID_HANDLE_VALUE);
+	assert(replace_range(&d, 0, 0, L"x", 1));
+	assert(save_file(&d, name) && d.saved != d.revision);
+	CloseHandle(lock);
+	assert(!load_file(&d, name) && !wcscmp(sample, d.text));
+	FILE *f;
+	assert(!_wfopen_s(&f, name, L"wb"));
+	fputs("\xef\xbb\xbf", f);
+	fputc(0xff, f);
+	fclose(f);
+	assert(load_file(&d, name) && !wcscmp(sample, d.text));
+	assert(!_wfopen_s(&f,name,L"wb"));
+	for (int i = 0; i < 5000; ++i) fputc('x',f);
+	fputc(0,f);
+	fclose(f);
+	assert(load_file(&d,name) == ERROR_NO_UNICODE_TRANSLATION && !wcscmp(sample,d.text));
+	const char legacy[] = "// Copyright \xa9 \x80\r\n";
+	assert(!_wfopen_s(&f,name,L"wb"));
+	fputs(legacy,f);
+	fclose(f);
+	assert(!load_file(&d,name) && d.cp1252 && !d.bom && d.crlf);
+	assert(!wcscmp(d.text,L"// Copyright \u00a9 \u20ac\r\n"));
+	assert(!save_file(&d,name));
+	assert(replace_range(&d,0,0,L"\u6c34",1));
+	assert(save_file(&d,name) == ERROR_NO_UNICODE_TRANSLATION && d.saved != d.revision);
+	char check[sizeof(legacy)];
+	assert(!_wfopen_s(&f,name,L"rb"));
+	assert(fread(check,1,sizeof(check),f) == sizeof(legacy)-1);
+	assert(!memcmp(check,legacy,sizeof(legacy)-1));
+	fclose(f);
+	assert(DeleteFileW(name));
+	destroy_document(&d);
+	puts("File I/O passed");
+}
+
+static void press_key(int key, BOOL ctrl, BOOL shift)
+{
+	BYTE original[256], keys[256] = {0};
+	assert(GetKeyboardState(original));
+	keys[VK_CONTROL] = ctrl ? 128 : 0;
+	keys[VK_SHIFT] = shift ? 128 : 0;
+	assert(SetKeyboardState(keys));
+	MSG msg = {.hwnd=window,.message=WM_KEYDOWN,.wParam=key,
+		.lParam=MAKELPARAM(1,MapVirtualKeyW(key,MAPVK_VK_TO_VSC))};
+	dispatch_editor_message(&msg);
+	while (PeekMessageW(&msg,window,WM_CHAR,WM_CHAR,PM_REMOVE)) DispatchMessageW(&msg);
+	assert(SetKeyboardState(original));
+}
+
+static void press_ctrl(int key, BOOL shift)
+{
+	press_key(key, TRUE, shift);
+}
+
+static void control_characters(void)
+{
+	assert(!doc.length && !palette);
+	press_key(VK_TAB,FALSE,FALSE);
+	assert(!wcscmp(doc.text,L"\t"));
+	press_ctrl('H',FALSE);
+	press_ctrl('I',FALSE);
+	press_ctrl('M',FALSE);
+	press_ctrl('I',TRUE);
+	press_ctrl('M',TRUE);
+	assert(!wcscmp(doc.text,L"\t"));
+	press_key(VK_RETURN,FALSE,FALSE);
+	assert(doc.count == 2);
+	press_ctrl('G',FALSE);
+	SendMessageW(window,WM_CHAR,'1',0);
+	press_ctrl('M',FALSE);
+	assert(palette == line_palette && doc.count == 2 && !wcscmp(query.text,L"1"));
+	press_key(VK_RETURN,FALSE,FALSE);
+	assert(!palette && !doc.cursor);
+	command(cmd_undo);
+	command(cmd_undo);
+	assert(!doc.length);
+	puts("Ctrl shortcuts and physical Tab and Enter passed");
+}
+
+static void auto_indent(void)
+{
+	BOOL saved_crlf = doc.crlf;
+	for (int crlf = 0; crlf <= 1; ++crlf) {
+		doc.crlf = crlf;
+		command(cmd_all);
+		edit(L" \t foo", 6, 0);
+		SendMessageW(window, WM_CHAR, '\r', 0);
+		assert(!wcscmp(doc.text, crlf ? L" \t foo\r\n \t " : L" \t foo\n \t "));
+		assert(doc.cursor == doc.lines[1]+3 && doc.anchor == doc.cursor);
+		command(cmd_undo);
+		assert(!wcscmp(doc.text, L" \t foo") && doc.cursor == 6);
+		command(cmd_redo);
+		SendMessageW(window, WM_CHAR, '\r', 0);
+		assert(doc.count == 3 && doc.cursor == doc.lines[2]+3);
+		command(cmd_all);
+		edit(L"\t  foo", 6, 0);
+		doc.cursor = doc.anchor = 1;
+		SendMessageW(window, WM_CHAR, '\r', 0);
+		assert(!wcscmp(doc.text+doc.lines[1], L"\t  foo"));
+		assert(doc.cursor == doc.lines[1]+1);
+		command(cmd_all);
+		edit(L"\tif(1) {}", 9, 0);
+		doc.anchor = doc.cursor = 8;
+		SendMessageW(window, WM_CHAR, '\r', 0);
+		const wchar_t *expanded = crlf ? L"\tif(1) {\r\n\t\t\r\n\t}" : L"\tif(1) {\n\t\t\n\t}";
+		assert(!wcscmp(doc.text, expanded));
+		assert(doc.cursor == doc.lines[1]+2 && doc.anchor == doc.cursor);
+		command(cmd_undo);
+		assert(!wcscmp(doc.text, L"\tif(1) {}") && doc.cursor == 8);
+		command(cmd_redo);
+		assert(!wcscmp(doc.text, expanded));
+		assert(doc.cursor == doc.lines[1]+2 && doc.anchor == doc.cursor);
+	}
+	doc.crlf = saved_crlf;
+	puts("Automatic indentation passed");
+}
+
+static void home_navigation(void)
+{
+	command(cmd_all);
+	const wchar_t sample[] = L"one\r\n \t foo\r\n \t\n";
+	edit(sample, _countof(sample)-1, 0);
+	int start = doc.lines[1], end = line_end(&doc, 1);
+	doc.anchor = doc.cursor = end;
+	press_key(VK_HOME, FALSE, TRUE);
+	assert(doc.cursor == start+3 && doc.anchor == end);
+	press_key(VK_HOME, FALSE, TRUE);
+	assert(doc.cursor == start && doc.anchor == end);
+	press_key(VK_HOME, FALSE, FALSE);
+	assert(doc.cursor == start+3 && doc.anchor == doc.cursor);
+	press_ctrl(VK_HOME, FALSE);
+	assert(doc.cursor == 0);
+	doc.cursor = line_end(&doc, 2);
+	press_key(VK_HOME, FALSE, FALSE);
+	assert(doc.cursor == doc.lines[2]);
+	puts("Home navigation passed");
+}
+
+static void press_palette(BOOL commands)
+{
+	if (commands) SendMessageW(window, WM_KEYDOWN, VK_F1, 0);
+	else press_ctrl('P', FALSE);
+}
+
+static void word_navigation(void)
+{
+	command(cmd_all);
+	const wchar_t sample[] = L"foo.bar_b2 \t\r\né";
+	edit(sample, _countof(sample)-1, 0);
+	const int stops[] = {0, 3, 4, 7, 8, 10, 12, 14, 15};
+	press_ctrl(VK_HOME, FALSE);
+	press_ctrl(VK_LEFT, FALSE);
+	assert(!doc.cursor);
+	for (int i = 1; i < (int)_countof(stops); ++i) {
+		press_ctrl(VK_RIGHT, FALSE);
+		assert(doc.cursor == stops[i] && doc.anchor == doc.cursor);
+	}
+	press_ctrl(VK_RIGHT, FALSE);
+	assert(doc.cursor == doc.length);
+	for (int i = (int)_countof(stops)-2; i >= 0; --i) {
+		press_ctrl(VK_LEFT, FALSE);
+		assert(doc.cursor == stops[i] && doc.anchor == doc.cursor);
+	}
+	press_ctrl(VK_RIGHT, TRUE);
+	assert(doc.anchor == 0 && doc.cursor == 3);
+	press_ctrl(VK_RIGHT, TRUE);
+	assert(doc.anchor == 0 && doc.cursor == 4);
+	press_ctrl(VK_LEFT, TRUE);
+	assert(doc.anchor == 0 && doc.cursor == 3);
+	press_ctrl(VK_END, FALSE);
+	press_ctrl(VK_LEFT, TRUE);
+	assert(doc.anchor == 15 && doc.cursor == 14 && !wcscmp(doc.text, sample));
+	puts("Word navigation and selection passed");
+}
+
+static void line_deletion(void)
+{
+	command(cmd_all);
+	const wchar_t sample[] = L"one\r\ntwo\n\nlast";
+	edit(sample, _countof(sample)-1, 0);
+	doc.anchor = 0;
+	doc.cursor = 3;
+	press_ctrl('C', FALSE);
+	doc.anchor = 1;
+	doc.cursor = 6;
+	press_ctrl('X', FALSE);
+	assert(!wcscmp(doc.text,L"\nlast") && !doc.cursor && !doc.anchor);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,sample) && doc.anchor == 1 && doc.cursor == 6);
+	command(cmd_redo);
+	assert(!wcscmp(doc.text,L"\nlast"));
+	command(cmd_undo);
+	doc.anchor = doc.length-1;
+	doc.cursor = 6;
+	command(cmd_delete_line);
+	assert(!wcscmp(doc.text,L"one") && doc.cursor == 3);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,sample) && doc.anchor == doc.length-1 && doc.cursor == 6);
+	doc.anchor = doc.lines[1];
+	doc.cursor = doc.lines[2];
+	press_ctrl('X', FALSE);
+	assert(!wcscmp(doc.text,L"one\r\n\nlast") && doc.cursor == 5);
+	press_ctrl('X', FALSE);
+	assert(!wcscmp(doc.text,L"one\r\nlast"));
+	press_ctrl('X', FALSE);
+	assert(!wcscmp(doc.text,L"one") && doc.cursor == 3);
+	press_ctrl('X', FALSE);
+	assert(!doc.length && doc.count == 1);
+	press_ctrl('V', FALSE);
+	assert(!wcscmp(doc.text,L"one"));
+	test_clipboard = GlobalFree(test_clipboard);
+	command(cmd_all);
+	edit(L"first\r\nsecond\n", 14, 0);
+	press_ctrl('X', FALSE);
+	assert(!wcscmp(doc.text,L"first\r\nsecond"));
+	press_ctrl(VK_HOME, FALSE);
+	press_ctrl('X', FALSE);
+	assert(!wcscmp(doc.text,L"second") && !doc.cursor);
+	puts("Delete line and clipboard preservation passed");
+}
+
+static void word_deletion(void)
+{
+	command(cmd_all);
+	edit(L"foo.bar", 7, 0);
+	press_ctrl(VK_BACK, FALSE);
+	assert(!wcscmp(doc.text, L"foo.") && doc.cursor == 4);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text, L"foo.bar") && doc.cursor == 7 && doc.anchor == 7);
+	press_ctrl(VK_HOME, FALSE);
+	press_ctrl(VK_DELETE, FALSE);
+	assert(!wcscmp(doc.text, L".bar") && !doc.cursor);
+	command(cmd_all);
+	const wchar_t sample[] = L"foo_é2 \t\r\n\U0001F600";
+	edit(sample, _countof(sample)-1, 0);
+	press_ctrl(VK_BACK, FALSE);
+	assert(!wcscmp(doc.text, L"foo_é2 \t\r\n"));
+	press_ctrl(VK_BACK, FALSE);
+	assert(!wcscmp(doc.text, L"foo_é2 \t"));
+	press_ctrl(VK_BACK, FALSE);
+	press_ctrl(VK_BACK, FALSE);
+	assert(!wcscmp(doc.text, L"foo_"));
+	command(cmd_undo);
+	press_ctrl(VK_HOME, FALSE);
+	press_ctrl(VK_DELETE, FALSE);
+	assert(!wcscmp(doc.text, L"_é2"));
+	press_ctrl(VK_DELETE, FALSE);
+	assert(!wcscmp(doc.text, L"é2"));
+	doc.anchor = 1;
+	press_ctrl(VK_BACK, FALSE);
+	assert(!wcscmp(doc.text, L"2"));
+	press_ctrl(VK_DELETE, FALSE);
+	press_ctrl(VK_BACK, FALSE);
+	assert(!doc.length && !doc.cursor);
+	puts("Word deletion passed");
+}
+
+static void vertical_jumps(void)
+{
+	const wchar_t blocks[] = L"1\n2\n3\n4\n5\n6\n7\n\n9\n10\n11\n12\n13\n14\n15\n16\n\n18\n19\n20\n\n\n\n\n25";
+	command(cmd_all);
+	edit(blocks, _countof(blocks)-1, 0);
+	doc.anchor = doc.cursor = doc.lines[7];
+	press_ctrl(VK_DOWN, FALSE);
+	assert(doc.cursor == doc.lines[16] && doc.anchor == doc.cursor);
+	press_ctrl(VK_UP, TRUE);
+	assert(doc.cursor == doc.lines[7] && doc.anchor == doc.lines[16]);
+	press_ctrl(VK_DOWN, TRUE);
+	assert(doc.cursor == doc.lines[16] && doc.anchor == doc.cursor);
+	doc.anchor = doc.cursor = doc.lines[19];
+	press_ctrl(VK_DOWN, FALSE);
+	assert(doc.cursor == doc.lines[24] && doc.anchor == doc.cursor);
+	press_ctrl(VK_UP, TRUE);
+	assert(doc.cursor == doc.lines[19] && doc.anchor == doc.lines[24]);
+	press_ctrl(VK_UP, FALSE);
+	assert(doc.cursor == doc.lines[16]);
+	doc.anchor = doc.cursor = doc.lines[17];
+	press_ctrl(VK_UP, FALSE);
+	assert(doc.cursor == doc.lines[15]);
+	assert(replace_range(&doc, doc.lines[21], doc.lines[24], NULL, 0));
+	doc.anchor = doc.cursor = doc.lines[19];
+	press_ctrl(VK_DOWN, FALSE);
+	assert(doc.cursor == doc.lines[21] && doc.anchor == doc.cursor);
+	press_ctrl(VK_UP, TRUE);
+	assert(doc.cursor == doc.lines[19] && doc.anchor == doc.lines[21]);
+	command(cmd_all);
+	const wchar_t sample[] = L"foo\r\nfoo\nfoo\n\n \t\n\nlast\nline";
+	edit(sample, _countof(sample)-1, 0);
+	doc.anchor = doc.cursor = 2;
+	press_ctrl(VK_DOWN, FALSE);
+	assert(doc.cursor == doc.lines[3] && doc.anchor == doc.cursor);
+	press_ctrl(VK_DOWN, TRUE);
+	assert(doc.cursor == doc.lines[6]+2 && doc.anchor == doc.lines[3]);
+	press_ctrl(VK_UP, TRUE);
+	assert(doc.cursor == doc.lines[2]+2 && doc.anchor == doc.lines[3]);
+	press_ctrl(VK_UP, FALSE);
+	assert(!doc.cursor && !doc.anchor);
+	doc.anchor = doc.cursor = doc.lines[6];
+	press_ctrl(VK_DOWN, FALSE);
+	assert(doc.cursor == doc.length && doc.anchor == doc.length);
+	puts("Vertical whitespace jumps passed");
+}
+
+static void type_query(const wchar_t *s)
+{
+	while (*s) {
+		if (*s == '\b') SendMessageW(window, WM_KEYDOWN, VK_BACK, 0);
+		SendMessageW(window, WM_CHAR, *s++, 0);
+	}
+}
+
+static void find_tests(void)
+{
+	wchar_t temp[MAX_PATH], dir[MAX_PATH];
+	assert(GetFullPathNameW(L"build",MAX_PATH,dir,NULL));
+	assert(GetTempFileNameW(dir,L"fnd",0,temp));
+	wcscpy_s(finder.file,MAX_PATH,temp);
+	load_find_options();
+	assert(!finder.options && !finder.count);
+	command(cmd_all);
+	const wchar_t sample[] = L"FOO foobar foo\r\nFoo foo\nfoo. \U0001F600foo";
+	edit(sample,_countof(sample)-1,0);
+	int cursor = doc.cursor, scroll = top;
+	press_ctrl('F',FALSE);
+	assert(palette == find_palette && !query.length);
+	type_query(L"foo");
+	assert(finder.matches == 7 && !finder.count && !finder.message);
+	type_query(L"b");
+	assert(finder.matches == 1 && doc.cursor == cursor && doc.anchor == cursor);
+	type_query(L"z");
+	assert(!finder.matches && !finder.message);
+	type_query(L"\b\b");
+	assert(finder.matches == 7 && !finder.count);
+	assert(paint(400,200) && doc.cursor == cursor && top == scroll && !finder.pattern);
+	type_query(L"\r");
+	assert(!palette && doc.anchor == 0 && doc.cursor == 3);
+	press_key(VK_F3,FALSE,FALSE);
+	assert(doc.anchor == 4 && doc.cursor == 7);
+	press_key(VK_F3,FALSE,TRUE);
+	assert(doc.anchor == 0);
+	press_key(VK_F3,FALSE,TRUE);
+	assert(doc.cursor == doc.length && doc.anchor == doc.length-3);
+	press_key(VK_F3,FALSE,FALSE);
+	assert(!doc.anchor && doc.cursor == 3);
+
+	press_ctrl('F',FALSE);
+	assert(!wcscmp(query.text,L"foo") && !query.anchor && query.cursor == 3);
+	assert(finder.matches == 7);
+	press_key(VK_F2,FALSE,FALSE);
+	assert(finder.matches == 5 && !finder.active);
+	Layout p = palette_layout();
+	SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(p.x+p.w/2,p.list+5));
+	assert(finder.options == (find_case|find_word) && !doc.anchor && doc.cursor == 3);
+	assert(finder.matches == 4 && !finder.active);
+	type_query(L"\r");
+	assert(!palette && doc.anchor == 11 && doc.cursor == 14);
+	press_key(VK_F3,FALSE,FALSE);
+	assert(doc.anchor == doc.lines[1]+4);
+	press_ctrl('F',FALSE);
+	press_key(VK_F5,FALSE,FALSE);
+	type_query(L"[");
+	assert(finder.message && !finder.matches && doc.anchor == doc.lines[1]+4);
+	type_query(L"\r");
+	assert(palette == find_palette && finder.message && doc.anchor == doc.lines[1]+4);
+	press_ctrl('A',FALSE);
+	type_query(L"f[o]{2}\\.\r");
+	assert(!palette && doc.anchor == doc.lines[2] && doc.cursor == doc.anchor+4);
+	press_ctrl('F',FALSE);
+	press_key(VK_UP,FALSE,FALSE);
+	assert(!wcscmp(query.text,L"foo") && finder.matches == 4);
+	press_key(VK_DOWN,FALSE,FALSE);
+	assert(!wcscmp(query.text,L"f[o]{2}\\.") && finder.matches == 1);
+	type_query(L"missing\r");
+	assert(finder.message && palette == find_palette && doc.anchor == doc.lines[2]);
+	press_key(VK_F4,FALSE,FALSE);
+	press_ctrl('A',FALSE);
+	type_query(L"(?=foo)");
+	assert(finder.matches == 5 && doc.anchor == doc.lines[2]);
+	type_query(L"\r");
+	assert(!palette && doc.cursor == 4 && doc.anchor == 4);
+	press_key(VK_F3,FALSE,FALSE);
+	assert(doc.cursor == 11 && doc.anchor == 11);
+	press_ctrl('F',FALSE);
+	press_key(VK_F4,FALSE,FALSE);
+	type_query(L"discard");
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	press_key(VK_F3,FALSE,TRUE);
+	assert(doc.cursor == 4 && doc.anchor == 4);
+	assert(finder.options == 7 && finder.active == (find_case|find_regex));
+	free_find();
+	wcscpy_s(finder.file,MAX_PATH,temp);
+	load_find_options();
+	assert(finder.options == 7 && !finder.count && !finder.pattern);
+	press_key(VK_F3,FALSE,FALSE);
+	assert(palette == find_palette && !query.length);
+	press_key(VK_F2,FALSE,FALSE);
+	press_key(VK_F4,FALSE,FALSE);
+	press_key(VK_F5,FALSE,FALSE);
+	assert(!finder.options);
+	close_palette();
+	command(cmd_all);
+	wchar_t lines[101];
+	wmemset(lines,'\n',100);
+	lines[50] = '.';
+	edit(lines,100,0);
+	press_palette(TRUE);
+	type_query(L"find\r.\r");
+	assert(!palette && doc.anchor == 50 && doc.cursor == 51 && top == 50-rows/2);
+	type_query(L"x");
+	press_key(VK_F3,FALSE,FALSE);
+	assert(palette == find_palette && finder.message);
+	close_palette();
+	command(cmd_all);
+	edit(L"aaaa",4,0);
+	press_ctrl('F',FALSE);
+	type_query(L"aa\r");
+	assert(!doc.anchor && doc.cursor == 2);
+	type_query(L"x");
+	press_key(VK_F3,FALSE,FALSE);
+	assert(doc.anchor == 1 && doc.cursor == 3);
+	enum { dense = 250000 };
+	wchar_t *many = malloc(dense*sizeof(*many));
+	assert(many);
+	command(cmd_all);
+	wmemset(many,'a',dense);
+	edit(many,dense,0);
+	free(many);
+	doc.anchor = 2;
+	doc.cursor = 5;
+	scroll = top;
+	press_ctrl('F',FALSE);
+	type_query(L"a");
+	for (int i = 0; finder.counter && i < 1000; ++i) SendMessageW(window,WM_TIMER,4,0);
+	assert(!finder.counter && !finder.message && finder.matches == dense);
+	press_key(VK_F5,FALSE,FALSE);
+	for (int i = 0; finder.counter && i < 1000; ++i) SendMessageW(window,WM_TIMER,4,0);
+	assert(!finder.counter && !finder.message && finder.matches == dense);
+	press_key(VK_F5,FALSE,FALSE);
+	type_query(L"b");
+	assert(!finder.matches && !finder.message);
+	type_query(L"\b");
+	close_palette();
+	assert(!finder.counter && doc.anchor == 2 && doc.cursor == 5 && top == scroll);
+	command(cmd_undo);
+	free_find();
+	assert(DeleteFileW(temp));
+	puts("Find options, history, navigation, centering and persistence passed");
+}
+
+static void occurrence_cursors(void)
+{
+	command(cmd_all);
+	const wchar_t sample[] = L"one one ONE\r\none";
+	edit(sample,_countof(sample)-1,0);
+	doc.anchor = doc.cursor = 1;
+	press_ctrl('D',FALSE);
+	assert(!caret_count && doc.anchor == 0 && doc.cursor == 3);
+	press_ctrl('D',FALSE);
+	assert(caret_count == 2 && carets[0].anchor == 0 && doc.anchor == 4 && doc.cursor == 7);
+	press_ctrl('K',FALSE);
+	assert(caret_count == 2 && carets[0].anchor == 0 && doc.cursor == doc.length);
+	type_query(L"hi");
+	assert(!wcscmp(doc.text,L"hi one ONE\r\nhi"));
+	command(cmd_undo);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,sample) && caret_count == 2 && doc.cursor == doc.length);
+	press_ctrl('D',FALSE);
+	assert(caret_count == 3 && primary_index == 1 && doc.cursor == 7);
+	press_ctrl('D',FALSE);
+	press_ctrl('K',FALSE);
+	assert(caret_count == 3 && primary_index == 1 && doc.cursor == 7);
+	type_query(L"!");
+	assert(!wcscmp(doc.text,L"! ! ONE\r\n!") && doc.cursor == 3);
+	command(cmd_undo);
+	assert(primary_index == 1 && doc.cursor == 7);
+	command(cmd_redo);
+	assert(primary_index == 1 && doc.cursor == 3);
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	assert(!caret_count && doc.cursor == 3);
+	command(cmd_all);
+	edit(L"aaaaaa",6,0);
+	doc.anchor = 6;
+	doc.cursor = 4;
+	press_ctrl('K',FALSE);
+	assert(!caret_count && doc.anchor == 2 && doc.cursor == 0);
+	press_palette(TRUE);
+	type_query(L"add next occurrence\r");
+	assert(!palette && caret_count == 2 && doc.anchor == 4 && doc.cursor == 2);
+	press_ctrl('K',FALSE);
+	assert(caret_count == 2 && doc.anchor == 6 && doc.cursor == 4);
+	press_ctrl('K',FALSE);
+	assert(caret_count == 2 && doc.anchor == 4 && doc.cursor == 2);
+	press_ctrl('D',FALSE);
+	type_query(L"x");
+	assert(!wcscmp(doc.text,L"xxx"));
+	command(cmd_all);
+	puts("Add and skip occurrences, wraparound and primary cursor history passed");
+}
+
+static void multiple_cursors(void)
+{
+	const wchar_t sample[] = L"one\r\n\n\t\U0001F600\nlast";
+	command(cmd_all);
+	edit(sample,_countof(sample)-1,0);
+	doc.anchor = 1;
+	doc.cursor = doc.lines[3];
+	press_ctrl('L',TRUE);
+	assert(caret_count == 3 && doc.cursor == doc.anchor && doc.cursor == line_end(&doc,2));
+	for (int i = 0; i < caret_count; ++i) assert(carets[i].pos == line_end(&doc,i));
+	assert(paint(400,200));
+	SendMessageW(window,WM_CHAR,'!',0);
+	assert(!wcscmp(doc.text,L"one!\r\n!\n\t\U0001F600!\nlast"));
+	press_key(VK_LEFT,FALSE,TRUE);
+	assert(paint(400,200));
+	press_ctrl('C',FALSE);
+	assert(!wcscmp(GlobalLock(test_clipboard),L"!\r\n!\r\n!"));
+	GlobalUnlock(test_clipboard);
+	test_clipboard = GlobalFree(test_clipboard);
+	SendMessageW(window,WM_CHAR,'?',0);
+	assert(!wcscmp(doc.text,L"one?\r\n?\n\t\U0001F600?\nlast"));
+	press_key(VK_BACK,FALSE,FALSE);
+	assert(!wcscmp(doc.text,sample));
+	press_ctrl('Z',FALSE);
+	assert(!wcscmp(doc.text,L"one?\r\n?\n\t\U0001F600?\nlast") && caret_count == 3);
+	press_ctrl('Z',FALSE);
+	assert(caret_count == 3 && !wcscmp(doc.text,L"one!\r\n!\n\t\U0001F600!\nlast"));
+	for (int i = 0; i < caret_count; ++i) {
+		assert(carets[i].anchor == line_end(&doc,i));
+		assert(carets[i].pos == carets[i].anchor-1);
+	}
+	press_ctrl('Y',FALSE);
+	assert(caret_count == 3 && carets[0].pos == carets[0].anchor);
+	press_ctrl('Y',FALSE);
+	assert(!wcscmp(doc.text,sample) && caret_count == 3);
+	press_ctrl('Z',FALSE);
+	SendMessageW(window,WM_CHAR,'+',0);
+	assert(!doc.redo && !wcscmp(doc.text,L"one?+\r\n?+\n\t\U0001F600?+\nlast"));
+	press_ctrl('Z',FALSE);
+	press_key(VK_BACK,FALSE,FALSE);
+	assert(!wcscmp(doc.text,sample) && caret_count == 3);
+	press_key(VK_ESCAPE,FALSE,FALSE);
+
+	doc.anchor = doc.length;
+	doc.cursor = doc.lines[2]+1;
+	press_palette(TRUE);
+	type_query(L"add cursors\r");
+	assert(!palette && caret_count == 2 && doc.cursor == line_end(&doc,2));
+	press_key(VK_BACK,FALSE,FALSE);
+	assert(!wcscmp(doc.text,L"one\r\n\n\t\nlas"));
+	BOOL crlf = doc.crlf;
+	doc.crlf = FALSE;
+	SendMessageW(window,WM_CHAR,'\r',0);
+	doc.crlf = crlf;
+	assert(!wcscmp(doc.text,L"one\r\n\n\t\n\t\nlas\n") && caret_count == 2);
+	press_ctrl('Z',FALSE);
+	assert(caret_count == 2 && primary_index == 0 && doc.cursor == line_end(&doc,2));
+	press_ctrl('Y',FALSE);
+	assert(caret_count == 2 && primary_index == 0 && doc.cursor == line_end(&doc,3));
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	assert(!caret_count && doc.cursor == line_end(&doc,3));
+	doc.cursor = doc.anchor = 1;
+	press_ctrl('L',TRUE);
+	assert(!caret_count && doc.cursor == 3 && doc.anchor == 3);
+	command(cmd_all);
+	press_ctrl('L',TRUE);
+	press_ctrl('X',FALSE);
+	assert(!caret_count && !doc.length);
+	command(cmd_undo);
+	assert(caret_count == 5 && doc.length);
+	command(cmd_redo);
+	assert(!caret_count && !doc.length);
+	enum { lines = 30000 };
+	wchar_t *many = malloc(2*lines*sizeof(*many));
+	assert(many);
+	for (int i = 0; i < lines; ++i) {
+		many[2*i] = 'a';
+		many[2*i+1] = '\n';
+	}
+	edit(many,2*lines,0);
+	free(many);
+	command(cmd_all);
+	press_ctrl('L',TRUE);
+	SendMessageW(window,WM_CHAR,';',0);
+	assert(caret_count == lines && doc.length == 3*lines);
+	for (int i = 0; i < lines; ++i)
+		assert(carets[i].pos == 3*i+2 && doc.text[3*i+1] == ';');
+	assert(paint(400,200));
+	command(cmd_undo);
+	assert(caret_count == lines && doc.length == 2*lines);
+	for (int i = 0; i < lines; ++i) assert(carets[i].pos == 2*i+1);
+	command(cmd_undo);
+	assert(!caret_count && !doc.length);
+	puts("Multiple cursors, navigation, edits and undo passed");
+}
+
+static void input_editing(void)
+{
+	int cursor = doc.cursor, anchor = doc.anchor;
+	Edit *undo = doc.undo;
+	for (int mode = action_palette; mode <= line_palette; ++mode) {
+		show_palette((enum Palette)mode);
+		type_query(L"  text");
+		press_key(VK_HOME, FALSE, FALSE);
+		assert(query.cursor == 0);
+		press_key(VK_END, FALSE, TRUE);
+		assert(query.cursor == query.length && query.anchor == 0);
+		press_ctrl('A', FALSE);
+		type_query(L"foo.bar_b2");
+		press_ctrl(VK_LEFT, FALSE);
+		assert(query.cursor == 8 && query.anchor == 8);
+		press_ctrl(VK_LEFT, TRUE);
+		assert(query.cursor == 7 && query.anchor == 8);
+		type_query(L".");
+		assert(!wcscmp(query.text, L"foo.bar.b2"));
+		press_ctrl(VK_DELETE, FALSE);
+		assert(!wcscmp(query.text, L"foo.bar."));
+		press_ctrl(VK_BACK, FALSE);
+		press_ctrl(VK_BACK, FALSE);
+		assert(!wcscmp(query.text, L"foo."));
+		press_ctrl('Z', FALSE);
+		assert(!wcscmp(query.text, L"foo.bar"));
+		press_ctrl('Y', FALSE);
+		assert(!wcscmp(query.text, L"foo."));
+		press_key(VK_HOME, FALSE, FALSE);
+		press_ctrl(VK_RIGHT, TRUE);
+		assert(query.anchor == 0 && query.cursor == 3);
+		paint(400,200);
+		press_ctrl('A', FALSE);
+		type_query(L"\t");
+		assert(query.anchor == 0 && query.cursor == 4);
+		edit(L"abc\r\nsecond", 11, 0);
+		assert(!wcscmp(query.text, L"abc") && query.count == 1);
+		Layout p = palette_layout();
+		int x = p.x+2*pad, y = p.y+2*pad;
+		SendMessageW(window, WM_LBUTTONDOWN, 0, MAKELPARAM(x,y));
+		SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x+2*gpu.cw,y));
+		SendMessageW(window, WM_LBUTTONUP, 0, 0);
+		assert(query.anchor == 0 && query.cursor == 2);
+		press_ctrl('C', FALSE);
+		press_key(VK_END, FALSE, FALSE);
+		press_ctrl('V', FALSE);
+		SendMessageW(window, WM_CHAR, 22, 0);
+		assert(!wcscmp(query.text, L"abcab"));
+		press_ctrl('A', FALSE);
+		press_ctrl('X', FALSE);
+		assert(!query.length);
+		press_ctrl('V', FALSE);
+		assert(!wcscmp(query.text, L"abcab"));
+		press_ctrl('A', FALSE);
+		type_query(L"c");
+		press_key(VK_HOME, FALSE, FALSE);
+		type_query(L"\U0001F600\b");
+		assert(!wcscmp(query.text, L"c"));
+		SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
+		assert(!palette && !query.text && !query.undo);
+		assert(doc.cursor == cursor && doc.anchor == anchor && doc.undo == undo);
+	}
+	test_clipboard = GlobalFree(test_clipboard);
+	puts("Shared single-line editing passed");
+}
+
+static void check_list_navigation(void)
+{
+	int cursor = query.cursor, anchor = query.anchor;
+	assert(results > 1);
+	press_ctrl(VK_END,FALSE);
+	assert(selected == results-1 && first_result == max(0,results-palette_layout().visible));
+	assert(query.cursor == cursor && query.anchor == anchor);
+	if (palette == search_palette) assert(preview_file == scan.hits[selected].file);
+	press_ctrl(VK_HOME,FALSE);
+	assert(!selected && !first_result && query.cursor == cursor && query.anchor == anchor);
+	press_key(VK_HOME,FALSE,FALSE);
+	assert(!query.cursor && !selected);
+	press_key(VK_END,FALSE,FALSE);
+	assert(query.cursor == query.length && !selected);
+	if (palette == search_palette) assert(preview_file == scan.hits[0].file);
+}
+
+static void wait_for_search(void)
+{
+	ULONGLONG deadline = GetTickCount64()+10000;
+	while (pending_search || worker) {
+		MSG message;
+		if (!worker) SendMessageW(window, WM_TIMER, 3, 0);
+		else if (PeekMessageW(&message,window,search_finished,search_finished,PM_REMOVE))
+			DispatchMessageW(&message);
+		else Sleep(1);
+		assert(GetTickCount64() < deadline);
+	}
+}
+
+static void parallel_search_tests(void)
+{
+	wchar_t names[32][32];
+	for (int i = 0; i < 32; ++i) {
+		swprintf_s(names[i],32,L"sample%02d.txt",i);
+		FILE *f;
+		assert(!_wfopen_s(&f,names[i],L"wb"));
+		if (!i) fputc(0,f);
+		else fprintf(f,"ab ab\na%*sb\nab",150+i,"");
+		fclose(f);
+	}
+	press_ctrl('F',TRUE);
+	type_query(L"ab");
+	wait_for_search();
+	assert(results == 31*4 && scan.skipped == 1 && cache[0].binary);
+	assert(cache_bytes > 0 && cache_bytes <= 64*1024*1024);
+	for (int i = 1; i < results; ++i)
+		assert(compare_hits(scan.hits+i-1,scan.hits+i) < 0);
+	const wchar_t *unchanged = cache[2].doc.text;
+	select_result(results-1);
+	close_palette();
+	press_ctrl('F',TRUE);
+	wait_for_search();
+	assert(selected == results-1 && cache[2].doc.text == unchanged);
+	close_palette();
+
+	// Replace a binary with text and change another file without changing its size.
+	FILE *f;
+	assert(!_wfopen_s(&f,names[0],L"wb"));
+	fputs("ab",f);
+	fclose(f);
+	HANDLE file = CreateFileW(names[1],GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
+	assert(file != INVALID_HANDLE_VALUE);
+	DWORD written;
+	assert(WriteFile(file,"xx",2,&written,NULL) && written == 2);
+	FILETIME stamp = cache[1].stamp.written;
+	stamp.dwLowDateTime ^= 0x40000000;
+	assert(SetFileTime(file,NULL,NULL,&stamp));
+	CloseHandle(file);
+	press_ctrl('F',TRUE);
+	wait_for_search();
+	assert(results == 31*4 && !scan.skipped && scan.hits[0].file == 0);
+	assert(cache[1].doc.text[0] == 'x' && cache[2].doc.text == unchanged);
+	SendMessageW(window,WM_KEYDOWN,VK_F2,0);
+	wait_for_search();
+	assert(results == 31*3 && scan.hits[0].file == 0);
+	for (int i = 1; i < results; ++i)
+		assert(compare_hits(scan.hits+i-1,scan.hits+i) < 0);
+	close_palette();
+	finish_search();
+	for (int i = 0; i < 32; ++i) assert(DeleteFileW(names[i]));
+	puts("Parallel search, ranking and cache refresh passed");
+}
+
+static void global_search_tests(void)
+{
+	Document sample;
+	const wchar_t a[] = L"n_e_e_d_l_e\nneedle needle\nlast";
+	const wchar_t b[] = L"before\r\n\t\U0001F600 needle\r\nafter";
+	const wchar_t *nested = L"sub dir\\deep\\other.txt";
+	assert(init_document(&sample,a,_countof(a)-1));
+	assert(!save_file(&sample,L"a.txt"));
+	destroy_document(&sample);
+	assert(init_document(&sample,b,_countof(b)-1));
+	assert(!save_file(&sample,nested));
+	destroy_document(&sample);
+
+	press_ctrl('F',TRUE);
+	assert(palette == search_palette && !results && !regex_mode);
+	Layout p = palette_layout();
+	type_query(L"nee");
+	poll_search();
+	type_query(L"dle");
+	wait_for_search();
+	assert(results == 4 && palette_layout().y == p.y);
+	assert(scan.hits[0].row == 1 && scan.hits[0].offset == 0 && scan.hits[1].offset == 7);
+	assert(scan.hits[2].column == tab_width+2 && scan.hits[2].offset == 4);
+	assert(scan.hits[3].row == 0 && scan.hits[3].length == 11);
+	UINT exact = result_color(scan.hits[0].length);
+	assert(result_color(scan.hits[3].length) != exact);
+	assert(preview == &cache[preview_file].doc && !wcscmp(preview->text,a));
+	SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(p.x+2*pad,p.list+p.row+4));
+	assert(selected == 1 && palette == search_palette);
+	SendMessageW(window,WM_KEYDOWN,VK_DOWN,0);
+	assert(selected == 2 && !wcscmp(preview->text,b) && !doc.length);
+	assert(paint(400,200));
+	RECT original, client;
+	assert(GetWindowRect(window,&original));
+	UINT flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+	assert(SetWindowPos(window,NULL,0,0,1440,960,flags));
+	assert(GetClientRect(window,&client));
+	Layout large = palette_layout();
+	assert(large.w >= client.right*9/10 && large.x > 0);
+	assert(large.h >= client.bottom*8/10 && large.y > 0);
+	assert(large.visible > 8 && large.context > 7 && large.context%2);
+	assert(selected == 2 && paint(client.right,client.bottom));
+	assert(SetWindowPos(window,NULL,0,0,original.right-original.left,original.bottom-original.top,flags));
+	assert(palette_layout().visible == p.visible && selected == 2);
+
+	SendMessageW(window,WM_KEYDOWN,VK_ESCAPE,0);
+	assert(init_document(&sample,L"needle",6));
+	assert(!save_file(&sample,L"0.txt"));
+	destroy_document(&sample);
+	press_ctrl('F',TRUE);
+	assert(!wcscmp(query.text,L"needle") && query.anchor == 0 && query.cursor == query.length);
+	assert(worker && !pending_search);
+	wait_for_search();
+	assert(results == 5 && selected == 3 && !wcscmp(preview->text,b));
+	assert(first_result <= selected && selected < first_result+palette_layout().visible);
+	close_palette();
+	assert(DeleteFileW(nested));
+	assert(init_document(&sample,L"first\nneedle",12));
+	assert(!save_file(&sample,L"a.txt"));
+	destroy_document(&sample);
+	assert(init_document(&sample,L"needle",6));
+	assert(!save_file(&sample,L"new.txt"));
+	destroy_document(&sample);
+	press_ctrl('F',TRUE);
+	wait_for_search();
+	assert(results == 3 && selected == 1 && !wcscmp(search_path(preview_file),L"a.txt"));
+	assert(scan.hits[selected].offset == 0);
+	close_palette();
+	assert(DeleteFileW(L"0.txt") && DeleteFileW(L"new.txt"));
+	assert(init_document(&sample,a,_countof(a)-1));
+	assert(!save_file(&sample,L"a.txt"));
+	destroy_document(&sample);
+	assert(init_document(&sample,b,_countof(b)-1));
+	assert(!save_file(&sample,nested));
+	destroy_document(&sample);
+	press_ctrl('F',TRUE);
+	SendMessageW(window,WM_KEYDOWN,VK_F2,0);
+	press_ctrl('A',FALSE);
+	type_query(L"[");
+	wait_for_search();
+	assert(regex_mode && scan.error && !results);
+	assert(result_color(12) == exact);
+	press_ctrl('A',FALSE);
+	type_query(L"(?=needle)");
+	wait_for_search();
+	assert(results == 3 && !scan.hits[0].length && paint(400,200));
+	press_ctrl('A',FALSE);
+	type_query(L"nee[d]le");
+	wait_for_search();
+	assert(results == 3 && !wcscmp(search_path(scan.hits[2].file),nested));
+	check_list_navigation();
+	press_ctrl(VK_END,FALSE);
+	type_query(L"\r");
+	assert(!palette && wcsstr(path,nested) && doc.cursor == doc.lines[1]+4 && doc.anchor == doc.cursor);
+
+	press_ctrl('F',TRUE);
+	assert(regex_mode && !wcscmp(query.text,L"nee[d]le"));
+	type_query(L"\r");
+	wait_for_search();
+	assert(!palette && wcsstr(path,nested) && doc.cursor == doc.lines[1]+4);
+	edit(L"UNSAVED",7,0);
+	press_palette(TRUE);
+	type_query(L"global search\r");
+	SendMessageW(window,WM_KEYDOWN,VK_F2,0);
+	type_query(L"unsaved");
+	wait_for_search();
+	assert(results == 1 && preview_file == scan.current);
+	type_query(L"\r");
+	assert(!palette && doc.cursor == doc.lines[1]+4 && doc.revision != doc.saved);
+	command(cmd_new);
+	int open_count = tab_count;
+	press_ctrl('F',TRUE);
+	wait_for_search();
+	assert(results == 1 && preview != &doc && wcsstr(preview->text,L"UNSAVED"));
+	type_query(L"\r");
+	assert(!palette && tab_count == open_count && wcsstr(path,nested));
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,b) && doc.revision == doc.saved);
+	press_ctrl('F',TRUE);
+	type_query(L"needle");
+	poll_search();
+	SendMessageW(window,WM_KEYDOWN,VK_ESCAPE,0);
+	wait_for_search();
+	assert(!palette && !scan.hits && !preview && !wcscmp(doc.text,b));
+	press_ctrl('F',TRUE);
+	type_query(L"last\r");
+	wait_for_search();
+	assert(!palette && !wcscmp(doc.text,a) && doc.cursor == doc.lines[2]);
+	while (tab_count > 1) command(cmd_close);
+	command(cmd_close);
+	finish_search();
+	assert(DeleteFileW(L"a.txt") && DeleteFileW(nested));
+	parallel_search_tests();
+	puts("Global search, previews, regex, cancellation and navigation passed");
+}
+
+static void write_rules(int layer, const wchar_t *text);
+
+static void symbol_tests(void)
+{
+	wchar_t old[2][MAX_PATH];
+	for (int i = 0; i < 2; ++i) {
+		wcscpy_s(old[i], MAX_PATH, settings[i].file);
+		assert(GetTempFileNameW(root,L"sym",0,settings[i].file));
+	}
+	assert(GetTempFileNameW(root,L"opt",0,finder.file));
+	load_find_options();
+	assert(!symbols_all);
+	press_ctrl('O',TRUE);
+	assert(palette == symbol_palette && !results && scan.error);
+	write_rules(0,L"add_symbol: \"\\bstruct\\s+\\w+\";\nadd_symbol: \"(?=struct)\";");
+	write_rules(1,L"add_symbol: \"enum \\w+\";\nadd_symbol: \"struct \\w+\";");
+	wait_for_search();
+	assert(!scan.error && !results);
+	close_palette();
+	const wchar_t source[] = L"ordinary\n\tstruct Apple; enum Berry; struct Pear;";
+	edit(source,_countof(source)-1,0);
+	press_ctrl('O',TRUE);
+	wait_for_search();
+	assert(scan.local && results == 3 && preview == &doc && paint(400,200));
+	assert(!wcscmp(item_name(matches[0].index),L"struct Apple"));
+	assert(result_hit(0).column == tab_width);
+	select_result(2);
+	write_rules(0,L"add_symbol: \"struct Apple\";");
+	write_rules(1,L"add_symbol: \"enum \\w+\";");
+	wait_for_search();
+	assert(results == 2 && selected == 1 && !wcscmp(item_name(matches[selected].index),L"enum Berry"));
+	write_rules(0,L"add_symbol: \"struct \\w+\";");
+	wait_for_search();
+	assert(results == 3 && selected == 1);
+	type_query(L"struct");
+	assert(results == 2);
+	select_result(1);
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	press_ctrl('O',TRUE);
+	wait_for_search();
+	assert(!wcscmp(query.text,L"struct") && !query.anchor && query.cursor == query.length);
+	assert(selected == 1 && !wcscmp(item_name(matches[selected].index),L"struct Apple"));
+	assert(preview == &doc);
+	type_query(L"ordinary");
+	assert(!worker && !results);
+	press_ctrl('A',FALSE);
+	type_query(L"bry");
+	assert(results == 1 && result_hit(0).offset == 15);
+	write_rules(1,L"add_symbol: \"[\";");
+	wait_for_search();
+	assert(settings[1].error_line && results == 1);
+	write_rules(1,L"add_symbol: \"enum \\w+\";");
+	wait_for_search();
+	assert(results == 1);
+	type_query(L"\r");
+	assert(!palette && doc.cursor == doc.lines[1]+15 && doc.saved != doc.revision);
+	command(cmd_undo);
+	assert(!doc.length && doc.saved == doc.revision);
+	const wchar_t *nested = L"sub dir\\deep\\symbols.c";
+	Document other;
+	assert(init_document(&other,source,_countof(source)-1));
+	assert(!save_file(&other,nested));
+	wchar_t names[10][32];
+	for (int i = 0; i < 10; ++i) {
+		swprintf_s(names[i],32,L"more%02d.txt",i);
+		assert(!save_file(&other,names[i]));
+	}
+	destroy_document(&other);
+	press_palette(TRUE);
+	type_query(L"go to symbol\r");
+	assert(!wcscmp(query.text,L"bry"));
+	press_key(VK_F2,FALSE,FALSE);
+	type_query(L"pear");
+	wait_for_search();
+	assert(symbols_all && results == 11 && preview && paint(400,200));
+	select_result(7);
+	close_palette();
+	press_ctrl('F',TRUE);
+	type_query(L"ordinary");
+	wait_for_search();
+	assert(results == 11);
+	select_result(2);
+	close_palette();
+	press_ctrl('O',TRUE);
+	wait_for_search();
+	assert(!wcscmp(query.text,L"pear") && selected == 7 && preview_file == result_hit(7).file);
+	close_palette();
+	// Removing an earlier file changes the index. Skip two missing results,
+	// including a different symbol at exactly the selected location.
+	assert(DeleteFileW(names[0]) && DeleteFileW(names[6]));
+	assert(!load_file(&other,names[7]));
+	assert(replace_range(&other,other.length-5,other.length-1,L"PEAR",4));
+	assert(!save_file(&other,names[7]));
+	destroy_document(&other);
+	press_ctrl('O',TRUE);
+	wait_for_search();
+	assert(results == 9 && selected == 4 && !wcscmp(search_path(result_hit(selected).file),names[5]));
+	close_palette();
+	press_ctrl('F',TRUE);
+	wait_for_search();
+	assert(!wcscmp(query.text,L"ordinary") && selected == 1);
+	close_palette();
+	press_ctrl('O',TRUE);
+	wait_for_search();
+	select_result(results-1);
+	assert(!wcscmp(search_path(result_hit(selected).file),nested));
+	type_query(L"\r");
+	assert(!palette && wcsstr(path,nested) && !wcsncmp(doc.text+doc.cursor,L"struct Pear",11));
+	symbols_all = FALSE;
+	load_find_options();
+	assert(symbols_all);
+	edit(L"enum Plum; ",11,0);
+	press_ctrl('O',TRUE);
+	type_query(L"plum");
+	wait_for_search();
+	assert(results == 1 && preview == &doc);
+	Layout p = palette_layout();
+	SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(p.x+2*pad,p.list-p.row+4));
+	wait_for_search();
+	assert(!symbols_all && scan.local && results == 1);
+	close_palette();
+	command(cmd_undo);
+	command(cmd_close);
+	finish_search();
+	for (int i = 1; i < 10; ++i) if (i != 6) assert(DeleteFileW(names[i]));
+	assert(DeleteFileW(nested) && DeleteFileW(finder.file));
+	finder.file[0] = 0;
+	for (int i = 0; i < 2; ++i) {
+		assert(DeleteFileW(settings[i].file));
+		check_settings();
+		wcscpy_s(settings[i].file,MAX_PATH,old[i]);
+	}
+	puts("Symbol rules, live filtering, scope persistence and navigation passed");
+}
+
+static void header_source_tests(void)
+{
+	const wchar_t *names[] = {L"sub dir\\deep\\test.part.c",L"sub dir\\deep\\test.part.h",
+		L"sub dir\\deep\\test.part.cpp",L"sub dir\\deep\\test.part.hpp"};
+	const int preferred[] = {1,0,3,2}, fallback[] = {3,2,1,0};
+	Document sample;
+	assert(init_document(&sample,L"sample",6));
+	assert(!save_file(&sample,L"test.part.h"));
+	for (int i = 0; i < 4; ++i) {
+		const wchar_t *from = names[i], *first = names[preferred[i]], *second = names[fallback[i]];
+		wchar_t expected[MAX_PATH];
+		assert(!save_file(&sample,from));
+		change_document(open_existing,from);
+		edit(L"x",1,0);
+		press_ctrl('I',FALSE);
+		assert(wcsstr(path,from) && doc.saved != doc.revision);
+		assert(!save_file(&sample,second));
+		press_ctrl('I',FALSE);
+		assert(GetFullPathNameW(second,MAX_PATH,expected,NULL) && !wcscmp(path,expected));
+		assert(tab_count == 2);
+		press_ctrl(VK_PRIOR,FALSE);
+		assert(wcsstr(path,from) && doc.saved != doc.revision && !wcscmp(doc.text,L"xsample"));
+		expected_detail = L"Save changes";
+		message_reply = IDCANCEL;
+		press_ctrl('W',FALSE);
+		assert(!expected_detail && tab_count == 2 && doc.cursor == 1);
+		message_reply = IDOK;
+		press_ctrl(VK_NEXT,FALSE);
+		assert(!wcscmp(path,expected));
+		change_document(open_existing,from);
+		assert(tab_count == 2 && doc.cursor == 1);
+		assert(paint(400,200));
+		SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(tab_size()+pad,7));
+		assert(active_tab == 1 && !wcscmp(path,expected));
+		change_document(open_existing,from);
+		command(cmd_undo);
+		assert(!wcscmp(doc.text,L"sample"));
+		assert(!save_file(&sample,first));
+		press_palette(TRUE);
+		type_query(L"switch between header and source\r");
+		assert(!palette && GetFullPathNameW(first,MAX_PATH,expected,NULL) && !wcscmp(path,expected));
+		assert(tab_count == 3);
+		press_ctrl('I',FALSE);
+		assert(tab_count == 3 && active_tab == 0);
+		press_ctrl('I',FALSE);
+		assert(tab_count == 3 && active_tab == 2);
+		press_ctrl(VK_NEXT,FALSE);
+		assert(active_tab == 0);
+		press_ctrl(VK_PRIOR,FALSE);
+		assert(active_tab == 2);
+		while (tab_count > 1) command(cmd_close);
+		command(cmd_close);
+		assert(DeleteFileW(from) && DeleteFileW(first) && DeleteFileW(second));
+	}
+	assert(DeleteFileW(L"test.part.h"));
+	destroy_document(&sample);
+	puts("Header and source priority, same directory and cancellation passed");
+}
+
+static void tab_tests(void)
+{
+	assert(tab_count == 1 && !*path);
+	edit(L"one\ntwo",7,0);
+	command(cmd_all);
+	command(cmd_line_cursors);
+	command(cmd_new);
+	assert(!caret_count && !doc.length && tab_count == 2);
+	expected_detail = L"Untitled-1";
+	message_reply = IDCANCEL;
+	SendMessageW(window,WM_CLOSE,0,0);
+	assert(IsWindow(window) && !expected_detail && tab_count == 2 && !active_tab);
+	assert(caret_count == 2 && carets[0].pos == 3 && carets[1].pos == 7);
+	message_reply = IDOK;
+	SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(2*tab_size()-pad,7));
+	assert(tab_count == 2 && active_tab == 1 && tab_dirty(0));
+	SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(tab_size()-2*pad+gpu.cw/2,7+gpu.ch/2));
+	assert(tab_count == 2 && active_tab == 0 && tab_dirty(0));
+	press_ctrl(VK_NEXT,FALSE);
+	press_ctrl('W',FALSE);
+	assert(tab_count == 1 && caret_count == 2 && !wcscmp(doc.text,L"one\ntwo"));
+	command(cmd_undo);
+	assert(!doc.length && !tab_dirty(0));
+	command(cmd_close);
+	puts("Tab state, click selection, keyboard close and canceled exit passed");
+}
+
+static void navigation(void)
+{
+	wchar_t original[MAX_PATH], dir[MAX_PATH], file[MAX_PATH];
+	assert(GetCurrentDirectoryW(MAX_PATH, original));
+	assert(GetTempFileNameW(original, L"mru", 0, recent_path));
+	assert(!parse_launch(L"tkeditor.exe",file) && !*file && !root[0] && !files.names && !doc.length);
+	press_ctrl('F',TRUE);
+	type_query(L"needle");
+	assert(!pending_search && !worker && !results);
+	close_palette();
+	press_palette(TRUE);
+	assert(palette == action_palette && results == _countof(actions) && !files.names);
+	check_list_navigation();
+	Layout list = palette_layout();
+	RECT thumb = scroll_thumb(list);
+	assert(thumb.top == list.list && thumb.bottom < list.list+list.visible*list.row);
+	SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(thumb.left,thumb.top));
+	assert(palette == action_palette && selected == 0);
+	SendMessageW(window, WM_KEYDOWN, VK_NEXT, 0);
+	assert(selected > 0 && first_result > 0);
+	assert(scroll_thumb(list).top > thumb.top);
+	select_result(results-1);
+	assert(scroll_thumb(list).bottom == list.list+list.visible*list.row);
+	assert(paint(400,200));
+	SendMessageW(window, WM_LBUTTONDOWN, 0, MAKELPARAM(0,0));
+	assert(!palette && !doc.length);
+	press_palette(TRUE);
+	type_query(L"undx");
+	assert(!results && !doc.length);
+	type_query(L"\bo");
+	assert(results && actions[matches[selected].index].id == cmd_undo);
+	assert(!scroll_thumb(palette_layout()).bottom);
+	type_query(L"\r");
+	assert(!palette && !wcscmp(doc.text,L"M"));
+	command(cmd_redo);
+	assert(doc.length == 0 && doc.saved == doc.revision);
+	assert(match_score(L"src\\readme",L"readme",NULL) > match_score(L"readme.md",L"readme",NULL));
+	assert(match_score(L"readme.md",L"rdm",NULL) > match_score(L"roadmap.md",L"rdm",NULL));
+	assert(match_score(L"README.md",L"rmz",NULL) == -1);
+	Highlight highlight = {0};
+	match_score(L"README.md",L"rdm",&highlight);
+	assert(highlight.span > 3 && highlight.letters[0] && highlight.letters[3] && highlight.letters[4]);
+	match_score(L"README.md",L"adm",&highlight);
+	assert(highlight.span == 3 && !highlight.letters[0]);
+	assert(parse_launch(L"tkeditor.exe . extra",file) == ERROR_BAD_ARGUMENTS);
+	assert(!parse_launch(L"tkeditor.exe .",file) && !*file && !wcscmp(original, root));
+	swprintf_s(dir, MAX_PATH, L"build/test folder %lu", GetCurrentProcessId());
+	assert(CreateDirectoryW(dir, NULL));
+	wchar_t line[MAX_PATH+32];
+	swprintf_s(line, _countof(line), L"tkeditor.exe \"%s\"", dir);
+	assert(!parse_launch(line,file) && !*file);
+	wchar_t current[MAX_PATH];
+	assert(GetCurrentDirectoryW(MAX_PATH, current) && !wcscmp(current, root));
+	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,200));
+	press_ctrl('P', TRUE);
+	assert(!palette && !doc.length);
+	press_palette(FALSE);
+	assert(palette == file_palette && !results);
+	SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
+	assert(!palette);
+	assert(CreateDirectoryW(L"sub dir", NULL));
+	assert(CreateDirectoryW(L"sub dir\\deep", NULL));
+	global_search_tests();
+	symbol_tests();
+	command(cmd_close);
+	Document sample;
+	assert(init_document(&sample, L"nested", 6));
+	assert(!save_file(&sample, L"sub dir\\deep\\café.txt"));
+	assert(!save_file(&sample, L"another.txt"));
+	assert(!save_file(&sample, L"archive.txt"));
+	destroy_document(&sample);
+	press_palette(TRUE);
+	type_query(L"opf\r");
+	assert(palette == file_palette && results == 3);
+	check_list_navigation();
+	close_palette();
+	input_editing();
+	press_palette(FALSE);
+	int input_y = palette_layout().y;
+	type_query(L"ar");
+	assert(palette_layout().y == input_y);
+	assert(results == 2 && !wcscmp(item_name(matches[0].index),L"archive.txt"));
+	type_query(L"\b\bDEEP/ca");
+	assert(results == 1 && doc.length == 0);
+	assert(palette_layout().y == input_y);
+	type_query(L"!");
+	assert(!results && palette_layout().y == input_y);
+	type_query(L"\b");
+	paint(400, 200);
+	SendMessageW(window, WM_CHAR, '\r', 0);
+	assert(!palette && !wcscmp(doc.text,L"nested") && wcsstr(path,L"deep\\café.txt"));
+	press_palette(FALSE);
+	assert(!wcscmp(item_name(matches[0].index),L"sub dir\\deep\\café.txt"));
+	type_query(L"ca");
+	assert(!wcscmp(item_name(matches[0].index),L"sub dir\\deep\\café.txt"));
+	SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
+	assert(!palette && !wcscmp(doc.text,L"nested"));
+	press_palette(FALSE);
+	Layout p = palette_layout();
+	SendMessageW(window, WM_LBUTTONDOWN, 0, MAKELPARAM(p.x+2*pad,p.list+p.row+4));
+	assert(!palette && wcsstr(path,L"another.txt"));
+	edit(L"new ", 4, 0);
+	press_ctrl('S', FALSE);
+	assert(doc.saved == doc.revision);
+	assert(!load_file(&sample, L"another.txt") && !wcscmp(sample.text, L"new nested"));
+	destroy_document(&sample);
+	press_ctrl('W', FALSE);
+	assert(tab_count == 1 && wcsstr(path,L"deep") && !wcscmp(doc.text,L"nested"));
+	command(cmd_close);
+	assert(IsWindow(window) && !*path && !doc.length && doc.count == 1 && doc.saved == doc.revision);
+	press_palette(FALSE);
+	assert(!wcscmp(item_name(matches[0].index), L"another.txt"));
+	assert(!wcscmp(item_name(matches[1].index), L"sub dir\\deep\\café.txt"));
+	type_query(L"ar");
+	assert(!wcscmp(item_name(matches[0].index), L"archive.txt"));
+	type_query(L"\b\b");
+	assert(!wcscmp(item_name(matches[0].index), L"another.txt"));
+	SendMessageW(window, WM_KEYDOWN, VK_DOWN, 0);
+	type_query(L"\r");
+	press_palette(FALSE);
+	assert(results == 3 && !wcscmp(item_name(matches[0].index), L"sub dir\\deep\\café.txt"));
+	assert(!wcscmp(item_name(matches[1].index), L"another.txt"));
+	close_palette();
+	assert(parse_launch(L"tkeditor.exe missing.txt",file) == ERROR_FILE_NOT_FOUND);
+	assert(!parse_launch(L"tkeditor.exe \"sub dir\\deep\\café.txt\"",file));
+	assert(!wcscmp(file,path) && wcsstr(root,L"sub dir\\deep"));
+	command(cmd_close);
+	change_document(open_existing,file);
+	assert(!palette && !wcscmp(path,file) && !wcscmp(doc.text,L"nested"));
+	press_palette(FALSE);
+	assert(results == 1 && !wcscmp(item_name(matches[0].index),L"café.txt"));
+	close_palette();
+	assert(SetCurrentDirectoryW(current));
+	swprintf_s(line,_countof(line),L"\"C:\\My Apps\\tkeditor.exe\" \"%s\"",file);
+	assert(!parse_launch(line,file) && !wcscmp(file,path));
+	assert(SetCurrentDirectoryW(current));
+	assert(DeleteFileW(recent_path));
+	recent_path[0] = 0;
+	command(cmd_close);
+	header_source_tests();
+	tab_tests();
+	assert(DeleteFileW(L"another.txt"));
+	assert(DeleteFileW(L"archive.txt"));
+	assert(DeleteFileW(L"sub dir\\deep\\café.txt"));
+	assert(RemoveDirectoryW(L"sub dir\\deep"));
+	assert(RemoveDirectoryW(L"sub dir"));
+	assert(SetCurrentDirectoryW(original));
+	assert(RemoveDirectoryW(dir));
+	assert(!files.names && !matches);
+	puts("Working directory and file navigation passed");
+}
+
+static void write_rules(int layer, const wchar_t *text)
+{
+	Document source;
+	assert(init_document(&source, text, (int)wcslen(text)));
+	assert(!save_file(&source, settings[layer].file));
+	destroy_document(&source);
+	SendMessageW(window, WM_TIMER, 2, 0);
+}
+
+static void scroll_settings(void)
+{
+	Motion m = {0};
+	BOOL moving = FALSE;
+	assert(interpolate(&m,1,1,0.5,FALSE,&moving) == 0 && moving);
+	assert(interpolate(&m,1,1.25,0.5,FALSE,&moving) == 0.5);
+	assert(interpolate(&m,3,1.25,0.5,FALSE,&moving) == 0.5);
+	assert(interpolate(&m,3,1.5,0.5,FALSE,&moving) == 1.75);
+	moving = FALSE;
+	assert(interpolate(&m,3,1.75,0.5,FALSE,&moving) == 3 && !moving);
+	assert(interpolate(&m,-3,2,0,FALSE,&moving) == -3 && !moving);
+	assert(interpolate(&m,7,3,1,TRUE,&moving) == 7 && !moving);
+	Document saved = doc;
+	assert(init_document(&doc, L"\n\n\n\n\n\n\n\n\n\n\n\n", 12));
+	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,tab_height()+2*pad+9*gpu.ch));
+	move_caret(&doc, 8, FALSE);
+	assert(top == 0);
+	write_rules(0,L"cursor_smoothness: 0.5;\nscroll_smoothness: 1.25;");
+	assert(cursor_smoothness == 0.5 && scroll_smoothness == 1.25);
+	assert(paint(400,200) && !animating);
+	move_caret(&doc, 9, FALSE);
+	assert(top == 1);
+	assert(paint(400,200) && animating && doc.cursor == 9);
+	assert(scroll_motion.from == 0 && scroll_motion.target == 1);
+	assert(cursor_motion[0].y.from == 8 && cursor_motion[0].y.target == 9);
+	edit(L"x",1,0);
+	assert(doc.cursor == 10 && doc.text[9] == 'x' && paint(400,200));
+	assert(cursor_motion[0].x.from == 0 && cursor_motion[0].x.target == 1);
+	// Advance both animations past their deadlines without sleeping.
+	cursor_motion[0].x.start -= 2;
+	cursor_motion[0].y.start -= 2;
+	scroll_motion.start -= 2;
+	assert(paint(400,200) && !animating);
+	assert(cursor_motion[0].x.from == 1 && cursor_motion[0].y.from == 9 && scroll_motion.from == 1);
+	POINT mouse = {100,tab_height()+pad};
+	assert(ClientToScreen(window,&mouse));
+	SendMessageW(window,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),MAKELPARAM(mouse.x,mouse.y));
+	assert(top == 4 && doc.cursor == 10 && paint(400,200) && animating);
+	assert(scroll_motion.from == 1 && scroll_motion.target == 4);
+	SendMessageW(window,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(mouse.x,mouse.y));
+	command(cmd_undo);
+	write_rules(1,L"cursor_smoothness: 0;");
+	assert(!cursor_smoothness && scroll_smoothness == 1.25);
+	write_rules(1,L"scroll_smoothness: -0.5;");
+	assert(settings[1].error_line && !cursor_smoothness && scroll_smoothness == 1.25);
+	write_rules(1,L"scroll_smoothness: 0.0;");
+	assert(cursor_smoothness == 0.5 && !scroll_smoothness);
+	assert(paint(400,200) && scroll_motion.from == top);
+	assert(DeleteFileW(settings[1].file));
+	write_rules(0, L"scroll_offset: 0.5;");
+	assert(!scroll_smoothness && !cursor_smoothness && paint(400,200) && !animating);
+	assert(top == 3);
+	move_caret(&doc, 5, FALSE);
+	assert(top == 3);
+	move_caret(&doc, 4, FALSE);
+	assert(top == 2);
+	write_rules(1, L"scroll_offset: 1.0;");
+	assert(top == 0);
+	move_caret(&doc, 0, FALSE);
+	assert(top == -4 && paint(400,200));
+	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,tab_height()+2*pad+6*gpu.ch));
+	assert(top == -3);
+	move_caret(&doc, 12, FALSE);
+	assert(top == 9);
+	write_rules(1, L"scroll_offset: 1.01;");
+	assert(settings[1].error_line && scroll_offset == 1);
+	write_rules(1, L"scroll_offset: 0.0;");
+	move_caret(&doc, 0, FALSE);
+	assert(top == 0);
+	assert(DeleteFileW(settings[1].file));
+	check_settings();
+	assert(scroll_offset == 0.5 && top == -2);
+	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,tab_height()+2*pad+gpu.ch));
+	assert(top == 0);
+	assert(DeleteFileW(settings[0].file));
+	check_settings();
+	assert(scroll_offset == 0);
+	destroy_document(&doc);
+	doc = saved;
+	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,200));
+	puts("Cursor and scroll animation, vertical offsets and hot reload passed");
+}
+
+static void syntax_colors(void)
+{
+	const wchar_t source[] = L"return \"https://example.com/\\\"/*return*/\"; // \"return\n"
+		L"'\"' /* \"\r\nreturn // \"\n*/ return \"//\"";
+	Document sample;
+	assert(init_document(&sample,source,_countof(source)-1));
+	write_rules(0,L"string: 0xCE9178;\ncomment: 0x00CC00;\n\"return\": 0xFF0000;");
+	const UINT orange = RGB(206,145,120), green = RGB(0,204,0), red = RGB(255,0,0);
+	const UINT *colors = highlight_line(&sample,3,0,30);
+	assert(colors[0] == green && colors[1] == green && colors[2] == default_ink);
+	assert(colors[3] == red && colors[10] == orange && colors[12] == orange);
+	colors = highlight_line(&sample,0,0,60);
+	int semi = (int)(wcschr(source,';')-source);
+	assert(colors[0] == red && colors[semi] == default_ink);
+	for (int i = 7; i < semi; ++i) assert(colors[i] == orange);
+	for (int i = semi+2; i < line_end(&sample,0); ++i) assert(colors[i] == green);
+	colors = highlight_line(&sample,0,14,1);
+	assert(colors[0] == orange && colors[1] == orange);
+	colors = highlight_line(&sample,1,0,8);
+	assert(colors[1] == orange && colors[4] == green);
+	assert(highlight_line(&sample,2,0,10)[0] == green);
+	int pos = sample.lines[1]+4;
+	assert(replace_range(&sample,pos,pos+2,L"",0));
+	assert(highlight_line(&sample,2,0,10)[0] == red);
+	history(&sample,FALSE);
+	assert(highlight_line(&sample,2,0,10)[0] == green);
+	write_rules(1,L"comment: null;\n\"return\": 0x0000FF;");
+	colors = highlight_line(&sample,3,0,30);
+	assert(colors[0] == default_ink && colors[3] == RGB(0,0,255) && colors[12] == orange);
+	write_rules(1,L"string: 0x000000;");
+	colors = highlight_line(&sample,3,0,30);
+	assert(colors[0] == green && colors[12] == RGB(0,0,0));
+	write_rules(1,L"string: 0x123;");
+	assert(settings[1].error_line && highlight_line(&sample,0,0,60)[7] == RGB(0,0,0));
+	assert(DeleteFileW(settings[1].file));
+	check_settings();
+	assert(comment_style(L"src\\main.CPP") == slash_comments);
+	assert(comment_style(L"src.py/unknown.xyz") == slash_comments);
+	assert(comment_style(L"src.py/unknown") == slash_comments);
+	assert(comment_style(L".tkeditor") == hash_comments);
+	assert(comment_style(L"settings.txt") == slash_comments);
+	assert(comment_style(L"build.sh") == hash_comments);
+	assert(comment_style(L"config.YML") == hash_comments);
+	assert(comment_style(L"test.lua") == dash_comments);
+	const wchar_t operators[] = L"/*\n\"#\" // 2 # return";
+	assert(replace_range(&sample,0,sample.length,operators,_countof(operators)-1));
+	assert(highlight_line(&sample,1,0,30)[0] == green);
+	wchar_t name[MAX_PATH];
+	swprintf_s(name,MAX_PATH,L"build\\syntax-%lu.PY",GetCurrentProcessId());
+	FileVersion saved;
+	assert(!save_version(&sample,name,NULL,&saved));
+	assert(sample.comments == hash_comments && !sample.scanned_lines);
+	colors = highlight_line(&sample,1,0,30);
+	assert(colors[1] == orange && colors[4] == default_ink && colors[9] == green && colors[11] == green);
+	assert(!load_file(&sample,name) && sample.comments == hash_comments);
+	assert(DeleteFileW(name));
+	sample.comments = comment_style(L"query.sql");
+	assert(replace_range(&sample,0,sample.length,L"'--' -- return",14));
+	colors = highlight_line(&sample,0,0,20);
+	assert(colors[1] == orange && colors[5] == green && colors[8] == green);
+	destroy_document(&sample);
+	puts("String and comment colors, clipping, cache invalidation and overrides passed");
+}
+
+static void color_settings(void)
+{
+	init_settings(L"");
+	assert(wcsstr(settings[0].file, L"\\.tkeditor") && !settings[1].file[0]);
+	init_settings(L"C:\\project");
+	assert(!wcscmp(settings[1].file,L"C:\\project\\.tkeditor"));
+	init_settings(L"");
+	assert(GetTempFileNameW(L"build", L"glb", 0, settings[0].file));
+	assert(GetTempFileNameW(L"build", L"loc", 0, settings[1].file));
+	assert(DeleteFileW(settings[1].file));
+	scroll_settings();
+	syntax_colors();
+	Document sample;
+	assert(init_document(&sample,L"return break return",19));
+	write_rules(0, L"indentation_display_size: 2;\n# keywords\r\n\"return|break\": 0xFF0000;\r\n\"^M$\": 0xFF0000;");
+	Document mixed;
+	assert(init_document(&mixed, L" \t  \tx", 6));
+	assert(tab_width == 2 && column_of(&mixed, 5) == 7);
+	write_rules(1, L"indentation_display_size: 1;");
+	assert(tab_width == 1 && column_of(&mixed, 5) == 5);
+	write_rules(1, L"indentation_display_size:  4;");
+	assert(tab_width == 4 && column_of(&mixed, 5) == 11);
+	assert(position_at(&mixed, 0, 2) == 1 && position_at(&mixed, 0, 3) == 2);
+	write_rules(1, L"indentation_display_size: 0;");
+	assert(settings[1].error_line == 1 && tab_width == 4);
+	assert(!wcscmp(mixed.text, L" \t  \tx") && mixed.revision == mixed.saved);
+	destroy_document(&mixed);
+	assert(settings[0].count == 2);
+	const UINT *colors = highlight_line(&sample, 0, 0, 19);
+	assert(colors[0] == RGB(255,0,0) && colors[6] == default_ink &&
+		colors[7] == RGB(255,0,0) && colors[18] == RGB(255,0,0));
+	write_rules(1, L"\"break\": null;");
+	assert(tab_width == 2);
+	colors = highlight_line(&sample, 0, 0, 19);
+	assert(colors[7] == default_ink && colors[13] == RGB(255,0,0));
+	write_rules(1, L"\"\\bbreak\\b\": 0x12ab34;\n\"ak\": null;");
+	colors = highlight_line(&sample, 0, 8, 4);
+	assert(colors[0] == RGB(18,171,52) && colors[2] == default_ink);
+	write_rules(1, L"\"return\": null;\n\"[\": 0xFFFFFF;");
+	assert(settings[1].error_line == 2);
+	colors = highlight_line(&sample, 0, 0, 19);
+	assert(colors[0] == RGB(255,0,0) && colors[7] == RGB(18,171,52));
+	write_rules(1, L"\"break\": 0x12;");
+	assert(settings[1].error_line == 1);
+	write_rules(1, L"indentation_display_size: 8;\n\"(?=r)\": 0x000000;\n\"break\": 0x0000FF;");
+	assert(tab_width == 8);
+	assert(!settings[1].error_line);
+	colors = highlight_line(&sample, 0, 0, 19);
+	assert(colors[0] == RGB(255,0,0) && colors[7] == RGB(0,0,255));
+	assert(DeleteFileW(settings[1].file));
+	SendMessageW(window, WM_TIMER, 2, 0);
+	assert(!settings[1].count && highlight_line(&sample, 0, 0, 19)[7] == RGB(255,0,0));
+	destroy_document(&sample);
+	assert(tab_width == 2);
+	puts("Tab width, mixed indentation and settings inheritance passed");
+	puts("Regex colors, overrides and hot reload passed");
+}
+
+static void snippet_tests(void)
+{
+	const wchar_t *settings_text =
+		L"\"snippet_fori\": \"\"\"\r\n"
+		L"for(int $1 = 0; $1 < $2; $1 += 1) {\r\n"
+		L"\t$0\r\n}\r\n\"\"\"\r\n"
+		L"\"snippet_print\": \"\"\"\nputs(\"$1\");\n\"\"\";";
+	write_rules(0, settings_text);
+	assert(!settings[0].error_line && settings[0].snippet_count == 2);
+	write_rules(1, L"\"snippet_print\": \"\"\"\nlocal($1);\n\"\"\"");
+	command(cmd_all);
+	edit(L"\told", 4, 0);
+	doc.anchor = 1;
+	press_palette(TRUE);
+	type_query(L"insert snip\r");
+	assert(palette == snippet_palette && results == 2);
+	check_list_navigation();
+	type_query(L"pri");
+	assert(results == 1 && !wcscmp(choices[matches[0].index]->body,L"local($1);"));
+	write_rules(1, L"\"snippet_print\": \"\"\"\nbroken");
+	assert(settings[1].error_line && results == 1);
+	assert(DeleteFileW(settings[1].file));
+	check_settings();
+	assert(results == 1 && !wcscmp(choices[matches[0].index]->body,L"puts(\"$1\");"));
+	SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
+	assert(!wcscmp(doc.text,L"\told") && doc.anchor == 1 && doc.cursor == 4);
+	doc.crlf = FALSE;
+	press_ctrl('O', FALSE);
+	assert(palette == snippet_palette && !query.length);
+	type_query(L"fori\r");
+	assert(!palette && snippet.count == 5 && doc.cursor == 9);
+	press_ctrl('I',FALSE);
+	assert(snippet.count == 5 && doc.cursor == 9);
+	assert(!wcscmp(doc.text,L"\tfor(int  = 0;  < ;  += 1) {\n\t\t\n\t}"));
+	command(cmd_undo);
+	assert(!snippet.count && !wcscmp(doc.text,L"\told") && doc.anchor == 1 && doc.cursor == 4);
+	command(cmd_snippet);
+	type_query(L"fori\ridx");
+	assert(paint(400,200));
+	press_ctrl(VK_BACK, FALSE);
+	type_query(L"i");
+	press_key(VK_TAB, FALSE, FALSE);
+	type_query(L"count");
+	press_key(VK_TAB, FALSE, TRUE);
+	assert(doc.cursor-doc.anchor == 1 && doc.text[doc.anchor] == 'i');
+	edit(L"index", 5, 0);
+	assert(!wcscmp(doc.text,L"\tfor(int index = 0; index < count; index += 1) {\n\t\t\n\t}"));
+	press_key(VK_TAB, FALSE, FALSE);
+	assert(doc.cursor-doc.anchor == 5 && !wcsncmp(doc.text+doc.anchor,L"count",5));
+	press_key(VK_TAB, FALSE, FALSE);
+	assert(!snippet.count && doc.cursor == doc.lines[1]+2);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,L"\tfor(int i = 0; i < count; i += 1) {\n\t\t\n\t}"));
+	command(cmd_redo);
+	assert(!wcscmp(doc.text,L"\tfor(int index = 0; index < count; index += 1) {\n\t\t\n\t}"));
+	command(cmd_all);
+	doc.crlf = TRUE;
+	insert_snippet(L"$3 $1 $3\n$$");
+	type_query(L"one\tthree\t");
+	assert(!snippet.count && !wcscmp(doc.text,L"three one three\r\n$") && doc.cursor == doc.length);
+	command(cmd_all);
+	insert_snippet(L"$1:$1");
+	type_query(L"x");
+	SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
+	type_query(L"y");
+	assert(!snippet.count && !wcscmp(doc.text,L"xy:x"));
+	assert(DeleteFileW(settings[0].file));
+	check_settings();
+	puts("Snippet settings, palette, linked fields and tab stops passed");
+}
+
+static void settings_commands(void)
+{
+	doc.saved = doc.revision;
+	assert(GetCurrentDirectoryW(MAX_PATH, root));
+	write_rules(0, L"# global");
+	press_palette(TRUE);
+	type_query(L"open global settings\r");
+	assert(!palette && !wcscmp(doc.text,L"# global"));
+	type_query(L"x");
+	wchar_t original[MAX_PATH];
+	wcscpy_s(original, MAX_PATH, path);
+	expected_message = L"Local settings not found.";
+	press_palette(TRUE);
+	type_query(L"open local settings\r");
+	assert(!palette && !expected_message && !wcscmp(path, original));
+	assert(!wcscmp(doc.text,L"x# global") && doc.saved != doc.revision);
+	assert(GetFileAttributesW(settings[1].file) == INVALID_FILE_ATTRIBUTES);
+	command(cmd_undo);
+	write_rules(1, L"# local");
+	command(cmd_local_settings);
+	assert(!wcscmp(doc.text,L"# local"));
+	assert(DeleteFileW(settings[0].file));
+	expected_message = L"Global settings not found.";
+	command(cmd_global_settings);
+	assert(!expected_message && !wcscmp(doc.text,L"# local"));
+	assert(GetFileAttributesW(settings[0].file) == INVALID_FILE_ATTRIBUTES);
+	assert(DeleteFileW(settings[1].file));
+	check_settings();
+	puts("Global and local settings commands passed");
+}
+
+static void external_edits(void)
+{
+	wchar_t name[MAX_PATH];
+	assert(GetTempFileNameW(L"build", L"ext", 0, name));
+	Document other;
+	assert(init_document(&other, L"abc\none", 7));
+	assert(!save_file(&other, name));
+	change_document(open_existing, name);
+	doc.anchor = 4;
+	doc.cursor = 6;
+	assert(replace_range(&other, 0, 7, L"a\nthree", 7));
+	assert(!save_file(&other, name));
+	SendMessageW(window, WM_TIMER, 2, 0);
+	assert(!wcscmp(doc.text,L"a\nthree") && doc.anchor == 2 && doc.cursor == 4);
+	edit(L"X", 1, 0);
+	assert(replace_range(&other, 2, 7, L"seven", 5));
+	assert(!save_file(&other, name));
+	FileVersion saved;
+	assert(save_version(&doc,name,&disk_version,&saved) == ERROR_REVISION_MISMATCH);
+	SendMessageW(window, WM_TIMER, 2, 0);
+	assert(!wcscmp(doc.text,L"a\nXree") && doc.saved != doc.revision);
+	expected_message = conflict_message;
+	message_reply = IDCANCEL;
+	assert(!save_document(FALSE) && !expected_message && doc.saved != doc.revision);
+	assert(!load_file(&other, name) && !wcscmp(other.text,L"a\nseven"));
+	expected_message = conflict_message;
+	message_reply = IDYES;
+	press_ctrl('S', FALSE);
+	assert(!expected_message && doc.saved == doc.revision);
+	assert(!load_file(&other, name) && !wcscmp(other.text,L"a\nXree"));
+	check_document();
+	assert(doc.undo && !wcscmp(doc.text, other.text));
+	edit(L"Y", 1, 0);
+	assert(replace_range(&other, 0, other.length, L"external", 8));
+	assert(!save_file(&other, name));
+	expected_message = conflict_message;
+	message_reply = IDNO;
+	assert(save_document(FALSE) && !expected_message);
+	assert(!wcscmp(doc.text, L"external") && doc.saved == doc.revision && !doc.undo);
+	message_reply = IDOK;
+	assert(replace_range(&other, 0, other.length, L"new", 3));
+	assert(!save_file(&other, name));
+	assert(save_document(FALSE) && !wcscmp(doc.text,L"new"));
+	command(cmd_find);
+	type_query(L"new");
+	assert(finder.matches == 1);
+	assert(replace_range(&other, 0, 3, L"new new", 7));
+	assert(!save_file(&other, name));
+	check_document();
+	assert(palette == find_palette && finder.matches == 2);
+	close_palette();
+	assert(DeleteFileW(name));
+	check_document();
+	assert(!wcscmp(doc.text,L"new new"));
+	expected_message = L"The file was deleted on disk. Recreate it?";
+	message_reply = IDNO;
+	assert(!save_document(FALSE) && !expected_message);
+	assert(GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES);
+	message_reply = IDOK;
+	command(cmd_close);
+	destroy_document(&other);
+	puts("Automatic reload and external edit conflicts passed");
+}
+
+static void wait_python(void)
+{
+	assert(python_job.thread && WaitForSingleObject(python_job.thread,10000) == WAIT_OBJECT_0);
+	MSG message;
+	assert(PeekMessageW(&message,window,python_finished,python_finished,PM_REMOVE));
+	DispatchMessageW(&message);
+	assert(!python_job.thread && !expected_detail && !expected_message);
+}
+
+static void python_tests(void)
+{
+	const wchar_t rules[] =
+		L"\"snippet_plain\": \"\"\"\nplain\n\"\"\"\n"
+		L"\"python_Evaluate\": \"\"\"\r\n# hotkey: Ctrl+Shift+E\r\ninsert(eval(selection),select=True)\r\n\"\"\"\n"
+		L"\"python_Info\": \"\"\"\n# hotkey: F8\n"
+		L"assert text[selection_start:selection_end] == selection == '2'\n"
+		L"assert lines == ['first', '\\U0001f6002', ''] and line_count == 3\n"
+		L"assert current_line == lines[1] and line_number == 2 and column == 3\n"
+		L"assert cursor == selection_end and file_path.endswith(file_name) and file_name.endswith('.tmp')\n"
+		L"print('diagnostic')\ninsert('hi\\nthere')\n\"\"\"\n"
+		L"\"python_Launch\": \"\"\"\nimport subprocess,sys\n"
+		L"subprocess.run([sys.executable,'-I','-c','print(123)'],check=True)\n\"\"\"\n"
+		L"\"python_Error\": \"\"\"\ninsert('lost')\nraise ValueError('test error')\n\"\"\"";
+	write_rules(0,rules);
+	assert(!settings[0].error_line && settings[0].snippet_count == 5);
+	assert(parse_hotkey(L"CTRL+Shift+e") == MAKELONG('E',MOD_CONTROL|MOD_SHIFT));
+	assert(!parse_hotkey(L"Alt+F4") && !parse_hotkey(L"E") && !parse_hotkey(L"F25"));
+	press_ctrl('O',FALSE);
+	assert(results == 1 && !wcscmp(item_name(matches[0].index),L"plain"));
+	close_palette();
+	press_palette(TRUE);
+	type_query(L"run python\r");
+	assert(palette == python_palette && results == 4 && paint(400,200));
+	type_query(L"eval");
+	assert(results == 1);
+	wchar_t exe[MAX_PATH];
+	BOOL launcher;
+	BOOL available = python_executable(exe,&launcher);
+	wchar_t *saved_path = _wcsdup(_wgetenv(L"PATH"));
+	assert(saved_path && !_wputenv_s(L"PATH",L""));
+	expected_detail = L"Python 3 was not found";
+	type_query(L"\r");
+	assert(!expected_detail && !python_job.thread && !palette);
+	assert(!_wputenv_s(L"PATH",saved_path));
+	free(saved_path);
+	if (available) {
+		assert(start_python(TRUE));
+		DWORD interpreter_id = GetProcessId(interpreter.process);
+		assert(interpreter_id);
+		wchar_t name[MAX_PATH];
+		assert(GetTempFileNameW(L"build",L"pyt",0,name));
+		change_document(open_existing,name);
+		const wchar_t initial[] = L"first\r\n\U0001F6001+1\r\n";
+		edit(initial,_countof(initial)-1,0);
+		doc.cursor = doc.lines[1]+2;
+		doc.anchor = doc.cursor+3;
+		command(cmd_python);
+		type_query(L"eval\r");
+		wait_python();
+		assert(!wcscmp(doc.text,L"first\r\n\U0001F6002\r\n") && doc.cursor == doc.anchor+1);
+		command(cmd_undo);
+		assert(!wcscmp(doc.text,initial) && doc.anchor == doc.cursor+3);
+		press_ctrl('E',TRUE);
+		assert(python_job.thread);
+		++doc.cursor;
+		expected_detail = L"Python edit was skipped";
+		wait_python();
+		assert(!wcscmp(doc.text,initial));
+		command(cmd_redo);
+		assert(doc.cursor == doc.anchor+1);
+		assert(python_hotkey(VK_F8,0));
+		wait_python();
+		assert(!wcscmp(doc.text,L"first\r\n\U0001F600hi\r\nthere\r\n") && doc.cursor == doc.anchor);
+		unsigned long long rev = doc.revision;
+		command(cmd_python);
+		type_query(L"launch\r");
+		wait_python();
+		assert(doc.revision == rev);
+		expected_detail = L"ValueError: test error";
+		command(cmd_python);
+		type_query(L"error\r");
+		wait_python();
+		assert(doc.revision == rev);
+		write_rules(1,L"\"python_Info\": \"\"\"\ninsert('local')\n\"\"\"");
+		assert(!python_hotkey(VK_F8,0));
+		expected_detail = L"Run Python from this project";
+		message_reply = IDNO;
+		command(cmd_python);
+		type_query(L"info\r");
+		assert(!expected_detail && !python_job.thread && doc.revision == rev);
+		message_reply = IDYES;
+		expected_detail = L"Run Python from this project";
+		command(cmd_python);
+		type_query(L"info\r");
+		wait_python();
+		assert(wcsstr(doc.text,L"therelocal") && doc.anchor == doc.cursor);
+		assert(GetProcessId(interpreter.process) == interpreter_id);
+		Snippet large = {.body=L"assert 'scratch' not in globals()\nscratch=1\ninsert('Z'*65536,select=True)"};
+		for (int i = 0; i < 2; ++i) {
+			run_python(&large);
+			wait_python();
+			assert(doc.cursor-doc.anchor == 65536 && doc.text[doc.cursor-1] == 'Z');
+		}
+		Snippet stop = {.body=L"import os\nos._exit(1)"};
+		expected_detail = L"Python stopped unexpectedly";
+		run_python(&stop);
+		wait_python();
+		assert(!interpreter.process);
+		Snippet recover = {.body=L"insert('recovered')"};
+		run_python(&recover);
+		wait_python();
+		assert(wcsstr(doc.text,L"therelocalrecovered"));
+		close_python();
+		message_reply = IDOK;
+		assert(DeleteFileW(settings[1].file));
+		check_settings();
+		doc.saved = doc.revision;
+		command(cmd_close);
+		assert(DeleteFileW(name));
+	}
+	assert(DeleteFileW(settings[0].file));
+	check_settings();
+	puts(available ? "Python selection edits, context, hotkeys and program launch passed" :
+		"Python unavailable message passed, interpreter tests skipped");
+}
+
+static void rendering(void)
+{
+	assert(init_document(&doc, NULL, 0));
+	WNDCLASSW cls = {.lpfnWndProc = process, .hInstance = GetModuleHandleW(NULL),
+		.lpszClassName = L"tkeditorTest"};
+	assert(RegisterClassW(&cls));
+	window = CreateWindowW(cls.lpszClassName, L"Test", WS_OVERLAPPEDWINDOW,
+		0, 0, 500, 300, NULL, NULL, cls.hInstance, NULL);
+	assert(window && init_renderer(window));
+	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,200));
+	SendMessageW(window, WM_CHAR, 'M', 0);
+	SendMessageW(window, WM_CHAR, '\r', 0);
+	assert(!wcscmp(doc.text, L"M\r\n"));
+	SendMessageW(window, WM_KEYDOWN, VK_BACK, 0);
+	assert(!wcscmp(doc.text, L"M"));
+	color_settings();
+	paint(400, 200);
+	assert(gpu.target);
+	ID3D11Resource *back;
+	ID3D11RenderTargetView_GetResource(gpu.target, &back);
+	D3D11_TEXTURE2D_DESC desc;
+	ID3D11Texture2D_GetDesc((ID3D11Texture2D*)back, &desc);
+	desc.Usage = D3D11_USAGE_STAGING;
+	desc.BindFlags = desc.MiscFlags = 0;
+	desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	ID3D11Texture2D *copy;
+	assert(SUCCEEDED(ID3D11Device_CreateTexture2D(gpu.device, &desc, NULL, &copy)));
+	ID3D11DeviceContext_CopyResource(gpu.ctx, (ID3D11Resource*)copy, back);
+	D3D11_MAPPED_SUBRESOURCE map;
+	assert(SUCCEEDED(ID3D11DeviceContext_Map(gpu.ctx, (ID3D11Resource*)copy, 0, D3D11_MAP_READ, 0, &map)));
+	int origin = text_origin();
+	int cells[] = {origin-2*pad-gpu.cw, origin}; // line 1 and the typed M
+	for (int i = 0; i < 2; ++i) {
+		int bright = 0;
+		for (int y = tab_height()+pad; y < tab_height()+pad+gpu.ch; ++y)
+			for (int x = cells[i]; x < cells[i]+gpu.cw; ++x) {
+				BYTE *pixel = (BYTE*)map.pData+y*map.RowPitch+x*4;
+				bright += i == 0 ? pixel[0] > 128 : pixel[2] > 128 && pixel[1] < 64 && pixel[0] < 64;
+			}
+		assert(bright > 0);
+	}
+	ID3D11DeviceContext_Unmap(gpu.ctx, (ID3D11Resource*)copy, 0);
+	// With the document unchanged, only the caret rectangle may blink.
+	SetFocus(window);
+	assert(GetFocus() == window);
+	BYTE *baseline = malloc(desc.Width*desc.Height*4);
+	assert(baseline);
+	int caret_x = origin+gpu.cw;
+	for (int frame = 0; frame < 32; ++frame) {
+		SendMessageW(window, WM_TIMER, 1, 0);
+		assert(paint(desc.Width, desc.Height));
+		ID3D11DeviceContext_CopyResource(gpu.ctx, (ID3D11Resource*)copy, back);
+		assert(SUCCEEDED(ID3D11DeviceContext_Map(gpu.ctx, (ID3D11Resource*)copy, 0, D3D11_MAP_READ, 0, &map)));
+		int changed = 0;
+		for (int y = 0; y < (int)desc.Height; ++y) {
+			BYTE *line = (BYTE*)map.pData+y*map.RowPitch;
+			BYTE *ref = baseline+y*desc.Width*4;
+			if (!frame) memcpy(ref, line, desc.Width*4);
+			for (int x = 0; x < (int)desc.Width; ++x) {
+				assert(line[x*4+3] == 255);
+				if (memcmp(line+x*4, ref+x*4, 4)) {
+					assert(x >= caret_x && x < caret_x+2 && y >= tab_height()+pad && y < tab_height()+pad+gpu.ch);
+					++changed;
+				}
+			}
+		}
+		assert(changed == (frame%2)*2*gpu.ch);
+		ID3D11DeviceContext_Unmap(gpu.ctx, (ID3D11Resource*)copy, 0);
+		assert(SUCCEEDED(IDXGISwapChain_Present(gpu.swap, 0, 0)));
+	}
+	free(baseline);
+	SetFocus(NULL);
+	ID3D11Texture2D_Release(copy);
+	// Force ResizeBuffers to fail by keeping a reference to the old buffer.
+	RECT client;
+	GetClientRect(window, &client);
+	assert(client.right != gpu.width || client.bottom != gpu.height);
+	int before = submissions;
+	SendMessageW(window, WM_PAINT, 0, 0);
+	assert(!gpu.target);
+	assert(FAILED(gpu.frame_error));
+	assert(submissions == before);
+	ID3D11Resource_Release(back);
+	SendMessageW(window, WM_PAINT, 0, 0);
+	assert(gpu.target && submissions == before+1);
+	assert(SUCCEEDED(gpu.frame_error));
+	// Exercise the actual paint handler between edits at a stable size.
+	for (int i = 0; i < 32; ++i) {
+		SendMessageW(window, WM_CHAR, 'a'+i%26, 0);
+		SendMessageW(window, WM_PAINT, 0, 0);
+		assert(SUCCEEDED(gpu.frame_error));
+		SendMessageW(window, WM_KEYDOWN, VK_BACK, 0);
+		SendMessageW(window, WM_PAINT, 0, 0);
+		assert(SUCCEEDED(gpu.frame_error) && !wcscmp(doc.text,L"M"));
+	}
+	assert(submissions == before+65 && !synced_submissions);
+	puts("Caret frame stability and failed resize recovery passed");
+	assert(DeleteFileW(settings[0].file));
+	SendMessageW(window, WM_TIMER, 2, 0);
+	assert(!highlight_line(&doc, 0, 0, 1));
+	assert(tab_width == default_tab_width);
+	free(line_colors);
+	paint(600, 300);
+	assert(gpu.width == 600);
+	command(cmd_all);
+	edit(NULL, 0, 0);
+	doc.saved = doc.revision;
+	navigation();
+	vertical_jumps();
+	command(cmd_all);
+	wchar_t lines[99];
+	wmemset(lines, '\n', 99);
+	edit(lines, 99, 0);
+	assert(doc.count == 100 && text_origin() == origin+gpu.cw);
+	doc.anchor = doc.lines[95];
+	int saved_top = top;
+	press_ctrl('G', FALSE);
+	assert(palette == line_palette && !query.length);
+	type_query(L"42");
+	paint(400, 200);
+	SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
+	assert(!palette && doc.cursor == doc.length && doc.anchor == doc.lines[95] && top == saved_top);
+	press_ctrl('G', FALSE);
+	type_query(L"\r0\r\b101\r");
+	assert(palette == line_palette && doc.cursor == doc.length);
+	type_query(L"\b\b\b42\r");
+	assert(!palette && doc.cursor == doc.lines[41] && doc.anchor == doc.cursor);
+	assert(top <= 41 && top+rows > 41);
+	press_palette(TRUE);
+	type_query(L"go to line\r");
+	assert(palette == line_palette);
+	type_query(L"100\r");
+	assert(!palette && doc.cursor == doc.length);
+	puts("Go to Line passed");
+	command(cmd_undo);
+	assert(text_origin() == origin);
+	press_ctrl(VK_HOME, FALSE);
+	SendMessageW(window, WM_LBUTTONDOWN, 0, MAKELPARAM(origin+gpu.cw,tab_height()+pad));
+	assert(doc.cursor == 1 && doc.anchor == 1);
+	SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(origin+3*gpu.cw,tab_height()+pad));
+	assert(doc.cursor == 3 && doc.anchor == 1);
+	SendMessageW(window, WM_LBUTTONUP, 0, 0);
+	puts("Line numbers and mouse selection passed");
+	auto_indent();
+	home_navigation();
+	word_navigation();
+	word_deletion();
+	line_deletion();
+	find_tests();
+	occurrence_cursors();
+	multiple_cursors();
+	snippet_tests();
+	settings_commands();
+	while (tab_count > 1) command(cmd_close);
+	command(cmd_close);
+	external_edits();
+	control_characters();
+	python_tests();
+	shutdown_renderer();
+	DestroyWindow(window);
+	free_tabs();
+	puts("Window input and Direct3D readback passed");
+}
+
+int main(void)
+{
+	setvbuf(stdout, NULL, _IONBF, 0);
+	editing();
+	file_io();
+	rendering();
+	return 0;
+}
