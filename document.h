@@ -33,6 +33,9 @@ struct Edit {
 
 typedef enum { slash_comments, hash_comments, dash_comments, sql_comments } CommentStyle;
 
+typedef struct { int row; unsigned long long fingerprint; } Bookmark;
+typedef struct { Bookmark *items; int count; } Bookmarks;
+
 typedef struct {
 	wchar_t *text;
 	int length, capacity;
@@ -43,6 +46,7 @@ typedef struct {
 	int anchor, cursor;
 	BOOL bom, crlf, cp1252;
 	Edit *undo, *redo;
+	Bookmarks bookmarks;
 	unsigned long long revision, saved, serial;
 } Document;
 
@@ -61,6 +65,7 @@ static void destroy_document(Document *d)
 	free(d->text);
 	free(d->lines);
 	free(d->block_comments);
+	free(d->bookmarks.items);
 	clear_history(&d->undo);
 	clear_history(&d->redo);
 	*d = (Document){0};
@@ -146,6 +151,34 @@ static int position_at(const Document *d, int row, int col)
 	return p;
 }
 
+// Bookmark rows stay sorted and unique, including when lines merge.
+static int bookmark_index(Bookmarks marks, int row)
+{
+	int lo = 0, hi = marks.count;
+	while (lo < hi) {
+		int mid = lo+(hi-lo)/2;
+		if (marks.items[mid].row < row) lo = mid+1;
+		else hi = mid;
+	}
+	return lo;
+}
+
+static void shift_bookmarks(Bookmarks *marks, int start, int end, int inserted, BOOL at_start)
+{
+	int delta = inserted-(end-start);
+	if (!delta || !marks->count) return;
+	int out = bookmark_index(*marks,start);
+	for (int i = out; i < marks->count; ++i) {
+		Bookmark mark = marks->items[i];
+		int row = mark.row;
+		if (row > end || (row == end && (end > start || at_start))) row += delta;
+		else row = min(row,start+inserted);
+		mark.row = row;
+		if (!out || marks->items[out-1].row != row) marks->items[out++] = mark;
+	}
+	marks->count = out;
+}
+
 // Reserve both arrays before changing any logical state. Input must be external.
 static BOOL splice(Document *d, int a, int b, const wchar_t *s, int n)
 {
@@ -172,6 +205,8 @@ static BOOL splice(Document *d, int a, int b, const wchar_t *s, int n)
 		d->line_capacity = cap;
 	}
 	int delta = length - d->length;
+	if (d->bookmarks.count)
+		shift_bookmarks(&d->bookmarks,first-1,tail-1,inserted,a == d->lines[first-1]);
 	d->scanned_lines = min(d->scanned_lines,first-1);
 	if (delta) wmemmove(d->text+a+n, d->text+b, d->length-b);
 	if (n) wmemcpy(d->text+a, s, n);

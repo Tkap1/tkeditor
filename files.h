@@ -176,3 +176,11 @@ done:
 	return error;
 }
 
+
+static DWORD save_file(Document *d, const wchar_t *name)
+{
+	FileVersion current, saved;
+	DWORD error = file_version(name, &current);
+	if (error && error != ERROR_FILE_NOT_FOUND) return error;
+	return save_version(d, name, error ? NULL : &current, &saved);
+}

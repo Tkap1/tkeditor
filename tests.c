@@ -79,14 +79,6 @@ static void editing(void)
 	puts("Editing passed");
 }
 
-static DWORD save_file(Document *d, const wchar_t *name)
-{
-	FileVersion current, saved;
-	DWORD error = file_version(name, &current);
-	if (error && error != ERROR_FILE_NOT_FOUND) return error;
-	return save_version(d, name, error ? NULL : &current, &saved);
-}
-
 static void file_io(void)
 {
 	wchar_t name[MAX_PATH];
@@ -407,8 +399,9 @@ static void vertical_jumps(void)
 static void type_query(const wchar_t *s)
 {
 	while (*s) {
-		if (*s == '\b') SendMessageW(window, WM_KEYDOWN, VK_BACK, 0);
-		SendMessageW(window, WM_CHAR, *s++, 0);
+		if (*s == '\b') press_key(VK_BACK,FALSE,FALSE);
+		else SendMessageW(window, WM_CHAR, *s, 0);
+		++s;
 	}
 }
 
@@ -1203,6 +1196,82 @@ static void tab_tests(void)
 	puts("Tab state, click selection, keyboard close and canceled exit passed");
 }
 
+static void bookmark_tests(void)
+{
+	wchar_t first[MAX_PATH], second[MAX_PATH];
+	bookmark_filename(first,root);
+	wchar_t workspace[MAX_PATH], other[MAX_PATH];
+	wcscpy_s(workspace,MAX_PATH,root);
+	assert(GetFullPathNameW(L"sub dir",MAX_PATH,other,NULL));
+	bookmark_filename(second,other);
+	assert(wcscmp(first,second));
+	wcscpy_s(bookmark_file,MAX_PATH,first);
+	Document sample;
+	assert(init_document(&sample,L"first\nsecond\nthird",18));
+	assert(!save_file(&sample,L"marks file.txt"));
+	change_document(open_existing,L"marks file.txt");
+	move_caret(&doc,doc.lines[2]+2,FALSE);
+	press_ctrl('X',TRUE);
+	assert(doc.bookmarks.count == 1 && doc.bookmarks.items[0].row == 2);
+	assert(!tab_dirty(active_tab) && !doc.undo);
+	move_caret(&doc,doc.lines[1],FALSE);
+	press_palette(TRUE);
+	type_query(L"toggle line bookmark\r");
+	assert(!palette && doc.bookmarks.count == 2 && paint(400,200));
+	edit(L"extra\n\n",7,0);
+	assert(doc.bookmarks.items[0].row == 3 && doc.bookmarks.items[1].row == 4);
+	command(cmd_undo);
+	assert(doc.bookmarks.items[0].row == 1 && doc.bookmarks.items[1].row == 2);
+	command(cmd_redo);
+	assert(save_document(FALSE));
+	press_ctrl('C',TRUE);
+	assert(doc.cursor == doc.lines[4] && !wcscmp(doc.text+doc.cursor,L"third"));
+	change_document(open_existing,L"another.txt");
+	press_ctrl('X',TRUE);
+	press_ctrl('C',TRUE);
+	assert(tab_count == 2 && !active_tab && doc.cursor == doc.lines[3]);
+	press_ctrl('C',TRUE);
+	assert(doc.cursor == doc.lines[4]);
+	command(cmd_close);
+	assert(tab_count == 1 && closed_marks);
+	press_ctrl('C',TRUE);
+	assert(tab_count == 2 && doc.cursor == doc.lines[3] && !closed_marks);
+	assert(save_document(FALSE));
+	while (tab_count > 1) command(cmd_close);
+	command(cmd_close);
+	while (closed_marks) restore_bookmarks(NULL,closed_marks->name);
+	wcscpy_s(root,MAX_PATH,other);
+	wcscpy_s(bookmark_file,MAX_PATH,second);
+	load_bookmarks();
+	assert(!closed_marks);
+	press_ctrl('C',TRUE);
+	assert(!*path && !doc.bookmarks.count);
+	wcscpy_s(root,MAX_PATH,workspace);
+	wcscpy_s(bookmark_file,MAX_PATH,first);
+	assert(replace_range(&sample,0,0,L"added\n",6));
+	assert(!save_file(&sample,L"marks file.txt"));
+	destroy_document(&sample);
+	load_bookmarks();
+	press_ctrl('C',TRUE);
+	assert(wcsstr(path,L"another.txt") && doc.bookmarks.count == 1);
+	press_ctrl('X',TRUE);
+	press_ctrl('C',TRUE);
+	assert(wcsstr(path,L"marks file.txt") && doc.cursor == doc.lines[2]);
+	press_ctrl('X',TRUE);
+	press_ctrl('C',TRUE);
+	assert(doc.cursor == doc.lines[3]);
+	press_ctrl('X',TRUE);
+	assert(!doc.bookmarks.count && !tab_dirty(active_tab));
+	save_bookmarks();
+	load_bookmarks();
+	assert(!closed_marks);
+	command(cmd_close);
+	command(cmd_close);
+	assert(DeleteFileW(bookmark_file) && DeleteFileW(L"marks file.txt"));
+	bookmark_file[0] = 0;
+	puts("Bookmarks, cross-file navigation, edits and workspace persistence passed");
+}
+
 static void navigation(void)
 {
 	wchar_t original[MAX_PATH], dir[MAX_PATH], file[MAX_PATH];
@@ -1344,6 +1413,7 @@ static void navigation(void)
 	command(cmd_close);
 	header_source_tests();
 	tab_tests();
+	bookmark_tests();
 	assert(DeleteFileW(L"another.txt"));
 	assert(DeleteFileW(L"archive.txt"));
 	assert(DeleteFileW(L"sub dir\\deep\\café.txt"));
@@ -1923,6 +1993,7 @@ static void rendering(void)
 	SendMessageW(window, WM_KEYDOWN, VK_BACK, 0);
 	assert(!wcscmp(doc.text, L"M"));
 	color_settings();
+	press_ctrl('X',TRUE);
 	paint(400, 200);
 	assert(gpu.target);
 	draw_smooth_rect(300.25,120.5,2,gpu.ch,RGB(255,255,255),255);
@@ -1952,6 +2023,10 @@ static void rendering(void)
 	D3D11_MAPPED_SUBRESOURCE map;
 	assert(SUCCEEDED(ID3D11DeviceContext_Map(gpu.ctx, (ID3D11Resource*)copy, 0, D3D11_MAP_READ, 0, &map)));
 	int origin = text_origin();
+	BYTE *ribbon = (BYTE*)map.pData+(tab_height()+pad+gpu.ch/2)*map.RowPitch+10*4;
+	assert(ribbon[2] == 255 && ribbon[1] == 191 && ribbon[0] == 73);
+	press_ctrl('X',TRUE);
+	assert(!doc.bookmarks.count);
 	BYTE *diagonal = (BYTE*)map.pData+145*map.RowPitch+125*4;
 	assert(diagonal[0] == 255 && diagonal[-4] == 255 && diagonal[4] == 255);
 	BYTE *side = diagonal+4*map.RowPitch-3*4;

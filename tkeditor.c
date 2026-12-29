@@ -22,7 +22,7 @@ enum { pad = 10, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
 	cmd_undo, cmd_redo, cmd_cut, cmd_copy, cmd_paste, cmd_all, cmd_exit, cmd_line, cmd_snippet,
 	cmd_delete_line, cmd_search, cmd_line_cursors, cmd_next_match, cmd_skip_match,
 	cmd_find, cmd_find_next, cmd_find_previous, cmd_global_settings, cmd_local_settings, cmd_symbols, cmd_python,
-	cmd_switch_header_source };
+	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark };
 
 static BOOL report(DWORD error);
 static void command(int id);
@@ -30,6 +30,7 @@ static void refresh_snippets(void);
 static void refresh_symbols(void);
 enum DocumentMode { new_buffer, open_existing };
 static void change_document(enum DocumentMode mode, const wchar_t *file);
+static void activate_tab(int index);
 
 static void redraw(void)
 {
@@ -64,7 +65,7 @@ static int text_origin(void)
 {
 	int digits = 2;
 	for (int n = doc.count; n >= 100; n /= 10) ++digits;
-	return 3*pad + digits*gpu.cw;
+	return 4*pad + digits*gpu.cw;
 }
 
 static int visible_columns(void)
@@ -437,12 +438,23 @@ static BOOL paint(int width, int height)
 	int caret_row = row_of(&doc, doc.cursor), stop = 0, caret = 0;
 	if (caret_count) a = b = 0;
 	int first = (int)floor(view);
+	int mark = bookmark_index(doc.bookmarks,first);
 	int shift = (int)round((view-first)*ch);
 	for (int row = max(0,first); row < doc.count && row <= first+rows+(shift != 0); ++row) {
 		int y = tab_height()+pad + (row-first)*ch-shift;
 		int end = line_end(&doc, row);
 		if (row == caret_row)
 			draw_quad(0, y, width, ch, RGB(28,33,42), 0);
+		if (mark < doc.bookmarks.count && doc.bookmarks.items[mark].row == row) {
+			int cy = y+(ch-12)/2;
+			UINT gold = RGB(255,191,73);
+			draw_quad(6,cy,9,9,gold,0);
+			for (int i = 0; i < 3; ++i) {
+				draw_quad(6,cy+9+i,3-i,1,gold,0);
+				draw_quad(12+i,cy+9+i,3-i,1,gold,0);
+			}
+			++mark;
+		}
 		UINT ink = row == caret_row ? RGB(118,216,232) : RGB(128,142,163);
 		int right = origin-2*pad;
 		for (int n = row+1; n; n /= 10) {
@@ -539,6 +551,8 @@ static int remap_position(const Document *next, int pos)
 	return position_at(next, row, column_of(&doc, pos));
 }
 
+#include "bookmarks.h"
+
 static DWORD reload_document(void)
 {
 	Document next = {0};
@@ -555,6 +569,8 @@ static DWORD reload_document(void)
 	next.anchor = doc.anchor == doc.cursor ? next.cursor : remap_position(&next, doc.anchor);
 	int row = row_of(&doc, doc.cursor);
 	BOOL visible = row >= top && row < top+rows;
+	attach_bookmarks(&next,doc.bookmarks);
+	doc.bookmarks = (Bookmarks){0};
 	stop_find_count();
 	single_cursor();
 	end_snippet();
@@ -623,7 +639,13 @@ static BOOL save_document(BOOL as)
 		return FALSE;
 	}
 	if (!report(error)) return FALSE;
+	if (!same) {
+		restore_bookmarks(NULL,name);
+		bookmarks_changed = TRUE;
+	}
+	refresh_bookmarks(&doc);
 	wcscpy_s(path, MAX_PATH, name);
+	save_bookmarks();
 	title();
 	redraw();
 	return TRUE;
@@ -649,6 +671,7 @@ static void release_tab(Tab *t)
 
 static void free_tabs(void)
 {
+	while (closed_marks) restore_bookmarks(NULL,closed_marks->name);
 	for (int i = 0; i < tab_count; ++i)
 		if (i != active_tab) release_tab(&tabs[i]);
 	free(tabs);
@@ -709,9 +732,19 @@ static void close_tab(int index)
 		activate_tab(index);
 		if (!can_close()) return;
 	}
+	Document blank = {0};
+	if (tab_count == 1 && !init_document(&blank,NULL,0)) { report(ERROR_OUTOFMEMORY); return; }
+	Document *closing = index == active_tab ? &doc : &tabs[index].buffer;
+	if (*tab_path(index) && closing->bookmarks.count) {
+		ClosedMarks *entry = malloc(sizeof(*entry));
+		if (!entry) { destroy_document(&blank); report(ERROR_OUTOFMEMORY); return; }
+		wcscpy_s(entry->name,MAX_PATH,tab_path(index));
+		entry->marks = closing->bookmarks;
+		closing->bookmarks = (Bookmarks){0};
+		entry->next = closed_marks;
+		closed_marks = entry;
+	}
 	if (tab_count == 1) {
-		Document blank;
-		if (!init_document(&blank,NULL,0)) { report(ERROR_OUTOFMEMORY); return; }
 		single_cursor();
 		end_snippet();
 		destroy_document(&doc);
@@ -756,10 +789,11 @@ static void change_document(enum DocumentMode mode, const wchar_t *file)
 		}
 		if (!report(load_version(&next.buffer,name,&next.version))) return;
 	}
-	BOOL reuse = mode != new_buffer && tab_count == 1 && !*path && !doc.length && !doc.serial;
+	BOOL reuse = mode != new_buffer && tab_count == 1 && !*path && !doc.length && !doc.serial && !doc.bookmarks.count;
 	Tab *space = realloc(tabs,(tab_count+1)*sizeof(Tab));
 	if (!space) { release_tab(&next); report(ERROR_OUTOFMEMORY); return; }
 	tabs = space;
+	if (*name) restore_bookmarks(&next.buffer,name);
 	tabs[tab_count++] = next;
 	activate_tab(tab_count-1);
 	if (reuse) close_tab(0);
@@ -1084,6 +1118,8 @@ static void command(int id)
 	case cmd_search: show_palette(search_palette); break;
 	case cmd_symbols: show_palette(symbol_palette); break;
 	case cmd_switch_header_source: switch_header_source(); break;
+	case cmd_bookmark: toggle_bookmark(); break;
+	case cmd_next_bookmark: next_bookmark(); break;
 	case cmd_snippet: show_palette(snippet_palette); break;
 	case cmd_python: show_palette(python_palette); break;
 	case cmd_exit: SendMessageW(window, WM_CLOSE, 0, 0); break;
@@ -1211,6 +1247,9 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 			if (!(l & (1L<<30))) show_palette(action_palette);
 		} else if (w == VK_F3 && !palette && GetKeyState(VK_CONTROL) >= 0) {
 			command(GetKeyState(VK_SHIFT) < 0 ? cmd_find_previous : cmd_find_next);
+		} else if ((w == 'X' || w == 'C') && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0 &&
+			GetKeyState(VK_MENU) >= 0) {
+			if (!palette && !(l & (1L<<30))) command(w == 'X' ? cmd_bookmark : cmd_next_bookmark);
 		} else if ((w == 'F' || w == 'L' || w == 'O') && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0 &&
 			GetKeyState(VK_MENU) >= 0) {
 			if (!(l & (1L<<30))) {
@@ -1349,7 +1388,9 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		ValidateRect(hwnd,NULL);
 		redraw();
 		return 0;
-	case WM_CLOSE: if (can_exit()) DestroyWindow(hwnd); return 0;
+	case WM_CLOSE:
+		if (can_exit()) { save_bookmarks(); DestroyWindow(hwnd); }
+		return 0;
 	case WM_DESTROY: PostQuitMessage(0); return 0;
 	}
 	return DefWindowProcW(hwnd, msg, w, l);
@@ -1449,6 +1490,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 	GetClientRect(window, &r);
 	SendMessageW(window, WM_SIZE, SIZE_RESTORED, MAKELPARAM(r.right,r.bottom));
 	init_settings(root);
+	if (*root) {
+		wchar_t name[MAX_PATH];
+		bookmark_filename(name,root);
+		user_file(bookmark_file,name);
+		if (*bookmark_file) load_bookmarks();
+	}
 	check_settings();
 	SetTimer(window, 2, 500, NULL);
 	if (*file) change_document(open_existing,file);

@@ -182,6 +182,14 @@ The editor reuses one Python process in isolated mode (`-I`) and exchanges text 
 
 One snippet runs at a time. Output from `print` doesn't edit the document. An exception discards the pending edit. If you switch documents, change the text or selection, or open a palette before the result arrives, the editor skips the edit.
 
+## Line bookmarks
+
+**Ctrl+Shift+X** toggles the gold bookmark beside the primary caret's line number. **Ctrl+Shift+C** jumps to the next marked line, continuing through the other tabs, reopening bookmarked files as needed and wrapping around. F1 also offers **Toggle Line Bookmark** and **Next Bookmark**. Neither command changes the document or clipboard.
+
+Bookmarks move with their lines when you insert or remove lines above them, including through undo and redo. Merging marked lines leaves one bookmark. When a file changes outside the editor, tkeditor looks for the nearest line matching the saved text fingerprint. If the text changed too, it falls back to the saved line number, clamped to the file.
+
+Each launch directory has a separate bookmark file under `%LOCALAPPDATA%\tkeditor\bookmarks-*.txt`. Launching with a file uses its parent directory. Only named files persist across sessions. With no launch path, bookmarks last for the current session.
+
 ## Command palette
 
 **F1** opens a centered list of commands over the document. It includes Open File, Find, Find Next, Find Previous, Global Search, Go to Line, Insert Snippet, New File, Save, Save As, Close File, Undo, Redo, Cut, Copy, Paste, Select All and Exit.
@@ -300,6 +308,8 @@ The left gutter shows line numbers starting at 1, including blank lines. It high
 | Jump across a block of lines | Ctrl+Up / Ctrl+Down |
 | Go to the start or end of the document | Ctrl+Home / Ctrl+End |
 | Go to a line by number | Ctrl+G |
+| Toggle line bookmark | Ctrl+Shift+X |
+| Next bookmark across files | Ctrl+Shift+C |
 | Extend selection | Shift with navigation keys, Shift+click or drag |
 | Insert a newline with matching indentation | Enter |
 | Insert a tab | Tab |
