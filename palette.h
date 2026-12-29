@@ -11,6 +11,7 @@ static const struct {
 	{cmd_find_previous, L"Find Previous", L"Shift+F3"},
 	{cmd_search, L"Global Search", L"Ctrl+Shift+F"},
 	{cmd_symbols, L"Go to Symbol", L"Ctrl+Shift+O"},
+	{cmd_definition, L"Go to Definition", L"Ctrl+U"},
 	{cmd_line, L"Go to Line", L"Ctrl+G"},
 	{cmd_bookmark, L"Toggle Line Bookmark", L"Ctrl+Shift+X"},
 	{cmd_next_bookmark, L"Next Bookmark", L"Ctrl+Shift+C"},
@@ -203,6 +204,8 @@ static void filter_palette(BOOL typing)
 
 static void close_palette(void)
 {
+	hide_hints();
+	if (*definition.name) cancel_search();
 	if (palette == find_palette) stop_find_count();
 	if (search_dialog()) {
 		remember_search();

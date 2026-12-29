@@ -1196,6 +1196,180 @@ static void tab_tests(void)
 	puts("Tab state, click selection, keyboard close and canceled exit passed");
 }
 
+static void definition_tests(void)
+{
+	assert(GetCurrentDirectoryW(MAX_PATH,root));
+	const wchar_t *file = L"sub dir\\deep\\definitions.hpp";
+	const wchar_t source[] =
+		L"#define foo(x) { x; }\n// func foo() {}\n/* struct s_foo {}; */\n"
+		L"const char *example = \"void foo() {}\";\n"
+		L"void foo(int, float, char);\nstruct s_foo;\nextern int g_count;\n"
+		L"struct Other { int g_count; };\n"
+		L"void test() { int g_count; foo(1,2,3); }\n"
+		L"static func foo(\n int a, float b, char c) /* ok */\n{ }\n"
+		L"struct s_foo\n{ int value; };\n"
+		L"enum class Mode : int { One };\nunion Data { int n; };\n"
+		L"static unsigned g_count = 1;\n"
+		L"namespace app { int g_total; }\n"
+		L"typedef struct { int field; } record_t;\n"
+		L"void A::callback(void (*f)(int)) const noexcept { }\n";
+	Document sample;
+	assert(init_document(&sample,source,_countof(source)-1));
+	volatile LONG cancel = 0;
+	const wchar_t *names[] = {L"foo",L"s_foo",L"Mode",L"Data",L"g_count",L"callback"};
+	const wchar_t *targets[] = {L"foo(\n",L"s_foo\n",L"Mode :",L"Data {",L"g_count =",L"callback("};
+	for (int i = 0; i < (int)_countof(names); ++i)
+		assert(definition_position(&sample,names[i],&cancel) == wcsstr(source,targets[i])-source);
+	assert(definition_position(&sample,L"Foo",&cancel) < 0);
+	assert(definition_position(&sample,L"value",&cancel) < 0);
+	assert(definition_position(&sample,L"g_total",&cancel) == wcsstr(source,L"g_total")-source);
+	assert(definition_position(&sample,L"record_t",&cancel) == wcsstr(source,L"record_t")-source);
+	assert(!save_file(&sample,file));
+	destroy_document(&sample);
+	const wchar_t usage[] = L"void foo(int,float,char);\nvoid call() { foo(a,b,c); s_foo my_foo; g_count++; live_value++; }";
+	edit(usage,_countof(usage)-1,0);
+	move_caret(&doc,(int)(wcsstr(doc.text,L"foo(a")-doc.text)+1,FALSE);
+	press_ctrl('U',FALSE);
+	wait_for_search();
+	assert(tab_count == 2 && wcsstr(path,file) && doc.cursor == wcsstr(source,L"foo(\n")-source);
+	press_ctrl(VK_PRIOR,FALSE);
+	move_caret(&doc,(int)(wcsstr(doc.text,L"s_foo")-doc.text)+2,FALSE);
+	go_to_definition((int)(wcsstr(doc.text,L"g_count")-doc.text));
+	assert(!wcscmp(definition.name,L"s_foo"));
+	wait_for_search();
+	assert(active_tab == 1 && doc.cursor == wcsstr(source,L"s_foo\n")-source);
+	press_ctrl(VK_PRIOR,FALSE);
+	press_palette(TRUE);
+	type_query(L"go to definition\r");
+	wait_for_search();
+	assert(!palette && tab_count == 2 && doc.cursor == wcsstr(source,L"s_foo\n")-source);
+	press_ctrl(VK_END,FALSE);
+	edit(L"int live_value;",15,0);
+	press_ctrl(VK_PRIOR,FALSE);
+	move_caret(&doc,doc.length,FALSE);
+	go_to_definition((int)(wcsstr(doc.text,L"live_value")-doc.text));
+	assert(!wcscmp(definition.name,L"live_value"));
+	wait_for_search();
+	assert(active_tab == 1 && tab_dirty(1) && !wcscmp(doc.text+doc.cursor,L"live_value;"));
+	command(cmd_undo);
+	press_ctrl(VK_PRIOR,FALSE);
+	go_to_definition((int)(wcsstr(doc.text,L"g_count")-doc.text));
+	move_caret(&doc,0,FALSE);
+	wait_for_search();
+	assert(!active_tab && !doc.cursor);
+	move_caret(&doc,(int)(wcsstr(doc.text,L"call")-doc.text)+4,FALSE);
+	command(cmd_definition);
+	wait_for_search();
+	assert(!active_tab && doc.cursor == wcsstr(usage,L"call")-usage);
+	command(cmd_undo);
+	command(cmd_close);
+	command(cmd_close);
+	finish_search();
+	assert(DeleteFileW(file));
+	puts("C/C++ definitions, workspace lookup, open tabs and stale requests passed");
+}
+
+static void hint_tests(void)
+{
+	const wchar_t *file = L"sub dir\\deep\\draw.cpp";
+	const wchar_t source[] = L"func void fbo_add_color(s_fbo* fbo, u32 internal_format,\n"
+		L" u32 filtering, b8 wrap = false) {}\n";
+	Document sample;
+	assert(init_document(&sample,source,_countof(source)-1));
+	assert(!save_file(&sample,file));
+	destroy_document(&sample);
+	const wchar_t usage[] =
+		L"void fbo_add_color(s_fbo*, u32, u32, b8);\n"
+		L"int nested(int x, const char* text) { return x; }\n"
+		L"void example() {\n"
+		L"\tfbo_add_color(&fbo, GL_RGBA16F, GL_LINEAR, false);\n"
+		L"\tfbo_add_color(&other, nested(1, \"a,b\"),\n"
+		L"\t\tGL_LINEAR, false);\n"
+		L"// nested(1, 2);\n"
+		L"if (ok) { unknown(3); }\n"
+		L"if (flag) { }\n"
+		L"}";
+	edit(usage,_countof(usage)-1,0);
+	int argument = (int)(wcsstr(doc.text,L"GL_LINEAR")-doc.text);
+	move_caret(&doc,argument,FALSE);
+	doc.anchor = argument+3;
+	Edit *undo = doc.undo;
+	unsigned long long revision = doc.revision;
+	int old_top = top, old_left = left;
+	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	wait_for_search();
+	assert(hints_held && hints.count == 10);
+	const wchar_t *labels[] = {L"s_fbo* fbo: ",L"u32 internal_format: ",L"u32 filtering: ",L"b8 wrap: "};
+	for (int i = 0; i < 4; ++i) assert(!wcscmp(hints.items[i].label,labels[i]));
+	assert(!wcscmp(hints.items[6].label,L"int x: ") && !wcscmp(hints.items[7].label,L"const char* text: "));
+	assert(doc.cursor == argument && doc.anchor == argument+3 && doc.undo == undo && doc.revision == revision);
+	assert(top == old_top && left == old_left && !wcscmp(usage,doc.text));
+	assert(paint(1400,300));
+	int col = column_of(&doc,argument)+hint_offset(argument);
+	assert(text_position(3,col+2) == argument+2 && text_position(3,col-2) == argument);
+	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
+	assert(!hints_held && !hints.count && hint_offset(argument) == 0);
+	assert(doc.cursor == argument && doc.anchor == argument+3 && doc.undo == undo);
+	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	wait_for_search();
+	assert(hints.count == 10);
+	SendMessageW(window,WM_CHAR,'Z',0);
+	assert(doc.cursor == argument+1 && !wcsncmp(doc.text+argument,L"ZLINEAR",7));
+	assert(paint(1400,300));
+	wait_for_search();
+	assert(hints.count == 10 && hints.items[2].pos == argument);
+	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
+	command(cmd_undo);
+	assert(!wcscmp(usage,doc.text));
+	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
+	wait_for_search();
+	assert(!hints.count && !hints_held);
+	const wchar_t partial[] =
+		L"\nfbo_add_color();\n"
+		L"fbo_add_color(&fbo);\n"
+		L"fbo_add_color(&fbo, );\n"
+		L"void over(int a, int b) {}\n"
+		L"void over(int x) {}\n"
+		L"over(1); over(1, );\n"
+		L"fbo_add_color(";
+	move_caret(&doc,doc.length,FALSE);
+	edit(partial,_countof(partial)-1,0);
+	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	wait_for_search();
+	assert(hints.count == 19);
+	ArgumentHint *extra = hints.items+10;
+	assert(!wcscmp(extra[0].label,L"s_fbo* fbo, u32 internal_format, u32 filtering, b8 wrap"));
+	assert(doc.text[extra[0].pos] == ')' && !hint_offset(extra[0].pos));
+	assert(text_position(extra[0].row,extra[0].column+12) == extra[0].pos);
+	assert(!wcscmp(extra[1].label,labels[0]));
+	assert(!wcscmp(extra[2].label,L", u32 internal_format, u32 filtering, b8 wrap"));
+	assert(!wcscmp(extra[4].label,extra[2].label+2));
+	assert(!wcscmp(extra[5].label,L"int x: "));
+	assert(!wcscmp(extra[6].label,L"int a: ") && !wcscmp(extra[7].label,L"int b"));
+	assert(extra[8].pos == doc.length && !wcscmp(extra[8].label,extra[0].label));
+	assert(paint(1400,600));
+	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
+	command(cmd_undo);
+	change_document(open_existing,file);
+	command(cmd_all);
+	const wchar_t replacement[] = L"void fbo_add_color(int a, int b, int c, int d) {}";
+	edit(replacement,_countof(replacement)-1,0);
+	press_ctrl(VK_PRIOR,FALSE);
+	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	wait_for_search();
+	assert(hints.count && !wcscmp(hints.items[0].label,L"int a: "));
+	SendMessageW(window,WM_KILLFOCUS,0,0);
+	assert(!hints.count && !hints_held);
+	command(cmd_undo);
+	command(cmd_close);
+	command(cmd_undo);
+	command(cmd_close);
+	finish_search();
+	assert(DeleteFileW(file));
+	puts("Alt function hints, nested arguments, hit testing, unsaved tabs and cancellation passed");
+}
+
 static void bookmark_tests(void)
 {
 	wchar_t first[MAX_PATH], second[MAX_PATH];
@@ -1413,6 +1587,8 @@ static void navigation(void)
 	command(cmd_close);
 	header_source_tests();
 	tab_tests();
+	definition_tests();
+	hint_tests();
 	bookmark_tests();
 	assert(DeleteFileW(L"another.txt"));
 	assert(DeleteFileW(L"archive.txt"));

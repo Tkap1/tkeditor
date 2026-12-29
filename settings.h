@@ -339,6 +339,17 @@ static void init_settings(const wchar_t *directory)
 	}
 }
 
+static int skip_quoted(const wchar_t *text, int i, int length)
+{
+	wchar_t quote = text[i++];
+	while (i < length) {
+		wchar_t c = text[i++];
+		if (c == quote) break;
+		if (c == '\\' && i < length) ++i;
+	}
+	return i;
+}
+
 // Consume one token at a time so delimiters inside a token have no effect.
 // Only block comments carry over to the next physical line.
 static BOOL scan_syntax(const wchar_t *text, int length, CommentStyle style, BOOL block, int start,
@@ -358,12 +369,7 @@ static BOOL scan_syntax(const wchar_t *text, int length, CommentStyle style, BOO
 			i = length;
 		} else if (text[i] == '"' || text[i] == '\'') {
 			color = string;
-			wchar_t quote = text[i++];
-			while (i < length) {
-				wchar_t c = text[i++];
-				if (c == quote) break;
-				if (c == '\\' && i < length) ++i;
-			}
+			i = skip_quoted(text,i,length);
 		} else {
 			++i;
 			continue;

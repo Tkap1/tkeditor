@@ -22,7 +22,7 @@ enum { pad = 10, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
 	cmd_undo, cmd_redo, cmd_cut, cmd_copy, cmd_paste, cmd_all, cmd_exit, cmd_line, cmd_snippet,
 	cmd_delete_line, cmd_search, cmd_line_cursors, cmd_next_match, cmd_skip_match,
 	cmd_find, cmd_find_next, cmd_find_previous, cmd_global_settings, cmd_local_settings, cmd_symbols, cmd_python,
-	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark };
+	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark, cmd_definition };
 
 static BOOL report(DWORD error);
 static void command(int id);
@@ -169,14 +169,25 @@ static void center_selection(int start, int end)
 	reveal();
 }
 
+#include "hints.h"
+static void label(int x, int y, const wchar_t *s, int cells, UINT color, const BYTE *hits);
 static int word_class(const Document *d, int pos);
 static int paint_line(Document *d, int row, int origin, int y, int scroll, int columns, int a, int b)
 {
 	int cw = gpu.cw, ch = gpu.ch;
 	int end = line_end(d,row), col = 0;
 	int begin = d->lines[row], p = begin, first = -1;
+	int hint = d == &doc ? hint_index(begin) : hints.count;
 	const UINT *colors = NULL;
-	for (; p < end && col <= scroll+columns; p = following(d, p)) {
+	for (; p <= end && col <= scroll+columns; p = following(d, p)) {
+		while (hint < hints.count && hints.items[hint].pos == p) {
+			ArgumentHint *h = &hints.items[hint++];
+			if (col >= scroll) {
+				label(origin+(col-scroll)*cw,y,h->label,scroll+columns-col+1,RGB(107,180,167),NULL);
+				col += h->width;
+			}
+		}
+		if (p == end || col > scroll+columns) break;
 		wchar_t c = d->text[p];
 		int next = next_column(col, c);
 		if (next > scroll) {
@@ -207,7 +218,7 @@ static int motion_count;
 static void draw_caret(int pos, int origin, int y, int columns)
 {
 	if (motion_count || palette || !blink || GetFocus() != window) return;
-	int x = column_of(&doc,pos)-left;
+	int x = column_of(&doc,pos)+hint_offset(pos)-left;
 	if (x >= 0 && x <= columns)
 		draw_quad(origin+x*gpu.cw,y,2,gpu.ch,RGB(118,216,232),0);
 }
@@ -219,8 +230,8 @@ static int paint_carets(int i, int begin, int end, int origin, int y, int column
 		int a = min(c.anchor,c.pos), b = max(c.anchor,c.pos);
 		if (a > end) break;
 		if (a < b && b > begin) {
-			int lo = max(0,column_of(&doc,max(a,begin))-left);
-			int hi = min(columns+1,column_of(&doc,min(b,end))+(b > end)-left);
+			int lo = max(0,column_of(&doc,max(a,begin))+hint_offset(max(a,begin))-left);
+			int hi = min(columns+1,column_of(&doc,min(b,end))+hint_offset(min(b,end))+(b > end)-left);
 			if (hi > lo) draw_quad(origin+lo*gpu.cw,y,(hi-lo)*gpu.cw,gpu.ch,RGB(45,76,114),0);
 		}
 		if (c.pos >= begin && c.pos <= end) draw_caret(c.pos,origin,y,columns);
@@ -265,7 +276,7 @@ static double frame_time(void)
 
 static BOOL prepare_cursor_motion(void)
 {
-	int count = cursor_smoothness ? max(1,caret_count) : 0;
+	int count = cursor_smoothness && !hints.count ? max(1,caret_count) : 0;
 	if (count == motion_count) return FALSE;
 	if (!count) {
 		free(cursor_motion);
@@ -422,6 +433,7 @@ static void paint_tabs(int width)
 
 static BOOL paint(int width, int height)
 {
+	update_hints();
 	if (!width || !height || !begin_frame(width, height)) return FALSE;
 	static UINT last_document;
 	static BOOL initialized;
@@ -467,8 +479,9 @@ static BOOL paint(int width, int height)
 		while (stop < snippet.count && snippet.stops[stop].pos <= end) {
 			Stop field = snippet.stops[stop++];
 			if (field.pos < begin || field.pos > p) continue;
-			int x = column_of(&doc, field.pos)-left;
-			int right_col = field.length ? column_of(&doc, min(end,field.pos+field.length))-left : x+1;
+			int x = column_of(&doc, field.pos)+hint_offset(field.pos)-left;
+			int right_pos = min(end,field.pos+field.length);
+			int right_col = field.length ? column_of(&doc,right_pos)+hint_offset(right_pos)-left : x+1;
 			int lo = max(0,x), hi = min(columns+1,right_col);
 			UINT color = field.id == snippet.stops[snippet.active].id ? RGB(118,216,232) : RGB(100,125,155);
 			if (hi > lo) draw_quad(origin+lo*cw, y+ch-2, (hi-lo)*cw, 2, color, 0);
@@ -1085,6 +1098,31 @@ static void paste(const Document *d)
 
 #include "python_snippets.h"
 
+static int hovered_identifier(void)
+{
+	POINT mouse;
+	if (!GetCursorPos(&mouse) || WindowFromPoint(mouse) != window || !ScreenToClient(window,&mouse))
+		return -1;
+	int x = mouse.x-text_origin(), y = mouse.y-tab_height()-pad;
+	if (x < 0 || y < 0) return -1;
+	int row = top+y/gpu.ch;
+	if (row < 0 || row >= doc.count) return -1;
+	int pos = text_position(row,left+x/gpu.cw);
+	return c_identifier(doc.text[pos]) ? pos : -1;
+}
+
+static void go_to_definition(int hover)
+{
+	cancel_search();
+	if (!identifier_at(&doc,doc.cursor,definition.name) &&
+		(hover < 0 || !identifier_at(&doc,hover,definition.name))) return;
+	definition.document = document_id;
+	definition.revision = doc.revision;
+	definition.cursor = doc.cursor;
+	pending_search = TRUE;
+	poll_search();
+}
+
 static void command(int id)
 {
 	Document *d = active_document();
@@ -1118,6 +1156,7 @@ static void command(int id)
 	case cmd_search: show_palette(search_palette); break;
 	case cmd_symbols: show_palette(symbol_palette); break;
 	case cmd_switch_header_source: switch_header_source(); break;
+	case cmd_definition: go_to_definition(hovered_identifier()); break;
 	case cmd_bookmark: toggle_bookmark(); break;
 	case cmd_next_bookmark: next_bookmark(); break;
 	case cmd_snippet: show_palette(snippet_palette); break;
@@ -1239,6 +1278,18 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 	static wchar_t high;
 	static int wheel;
 	switch (msg) {
+	case WM_SYSKEYDOWN:
+		if (w == VK_MENU && !(l & (1L<<30)) && GetKeyState(VK_CONTROL) >= 0 &&
+			!palette && !*definition.name && (!*path || c_source(path))) {
+			hints_held = TRUE;
+			hints.last = -1;
+			update_hints();
+			return 0;
+		}
+		break;
+	case WM_SYSKEYUP: case WM_KEYUP:
+		if (w == VK_MENU && hints_held) { hide_hints(); return 0; }
+		break;
 	case WM_KEYDOWN:
 		if (!palette && (w == VK_PRIOR || w == VK_NEXT) && GetKeyState(VK_CONTROL) < 0 &&
 			GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
@@ -1256,12 +1307,13 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 				if (w == 'L' && palette) close_palette();
 				command(w == 'L' ? cmd_line_cursors : w == 'O' ? cmd_symbols : cmd_search);
 			}
-		} else if ((w == 'P' || w == 'S' || w == 'G' || w == 'O' || w == 'W' || w == 'F' || w == 'I') && GetKeyState(VK_CONTROL) < 0 &&
+		} else if ((w == 'P' || w == 'S' || w == 'G' || w == 'O' || w == 'W' || w == 'F' || w == 'I' || w == 'U') && GetKeyState(VK_CONTROL) < 0 &&
 			GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
 			if (l & (1L<<30)) return 0;
 			switch (w) {
 			case 'P': command(cmd_open); break;
 			case 'I': if (!palette) command(cmd_switch_header_source); break;
+			case 'U': if (!palette) command(cmd_definition); break;
 			case 'S': command(cmd_save); break;
 			case 'G': command(cmd_line); break;
 			case 'F': command(cmd_find); break;
@@ -1333,7 +1385,7 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		if (down) { SetFocus(hwnd); SetCapture(hwnd); }
 		int col = offset + (x < 0 ? -1 : (x+gpu.cw/2)/gpu.cw);
 		Document *d = active_document();
-		move_caret(d, position_at(d, row, col), !down || (w & MK_SHIFT));
+		move_caret(d,d == &doc ? text_position(row,col) : position_at(d,row,col),!down || (w & MK_SHIFT));
 		return 0;
 	}
 	case WM_LBUTTONUP: if (GetCapture() == hwnd) ReleaseCapture(); return 0;
@@ -1371,7 +1423,7 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		}
 		return 0;
 	case WM_SETFOCUS: if (gpu.cw) reset_blink(); return 0;
-	case WM_KILLFOCUS: KillTimer(hwnd, 1); high = 0; redraw(); return 0;
+	case WM_KILLFOCUS: hide_hints(); KillTimer(hwnd, 1); high = 0; redraw(); return 0;
 	case search_finished: if (worker) poll_search(); return 0;
 	case python_finished: finish_python(); return 0;
 	case WM_TIMER:

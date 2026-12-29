@@ -1,5 +1,6 @@
 #pragma once
 #include <assert.h>
+#include "definitions.h"
 
 typedef struct {
 	int file, row, offset, length, column, score;
@@ -18,6 +19,12 @@ typedef struct {
 	wchar_t pattern[MAX_PATH], path[MAX_PATH];
 } SearchHistory;
 static SearchHistory previous_search, previous_symbols;
+static struct {
+	wchar_t name[MAX_PATH];
+	UINT document;
+	unsigned long long revision;
+	int cursor;
+} definition;
 
 typedef struct {
 	wchar_t path[MAX_PATH];
@@ -35,6 +42,11 @@ static struct {
 	SearchEdit *edits;
 	int edit_count;
 	BOOL symbols, local;
+	BOOL definition;
+	BOOL hint_lookup;
+	HintList hints;
+	int definition_pos;
+	wchar_t destination[MAX_PATH];
 	URegularExpression **rules;
 	int rule_count;
 	wchar_t **names;
@@ -123,6 +135,7 @@ typedef struct {
 	IndexedFile stamp;
 	Document doc;
 	int edit; // One-based index into this scan's unsaved buffers.
+	int definition_pos;
 	BOOL binary, skipped, failed;
 	SearchHit *hits;
 	wchar_t **names;
@@ -359,6 +372,8 @@ static DWORD WINAPI scan_files(void *arg)
 		int i = InterlockedIncrement(&next_file)-1;
 		if (i >= cache_count) break;
 		SearchFile *file = &cache[i];
+		// Definition lookup already checked the live buffers before indexing.
+		if ((scan.definition || scan.hint_lookup) && (i == scan.current || file->edit || !c_source(search_path(i)))) continue;
 		const Document *d = &file->doc;
 		BOOL discard = FALSE;
 		if (i == scan.current) d = &scan.buffer;
@@ -377,7 +392,9 @@ static DWORD WINAPI scan_files(void *arg)
 				discard = TRUE;
 			}
 		}
-		scan_document(file,i,d,rules);
+		if (scan.hint_lookup) scan_functions(&scan.hints,d,FALSE,scan.edit_count+1+i,&scan.cancel);
+		else if (scan.definition) file->definition_pos = 1+definition_position(d,scan.pattern,&scan.cancel);
+		else scan_document(file,i,d,rules);
 		if (discard) destroy_document(&file->doc);
 	}
 	if (rules != scan.rules) free_patterns(rules,scan.rule_count);
@@ -475,6 +492,32 @@ static void collect_symbols(SearchFile *items, int count)
 
 static void run_search(void)
 {
+	if (scan.hint_lookup) {
+		scan_functions(&scan.hints,&scan.buffer,TRUE,0,&scan.cancel);
+		if (!scan.hints.count || scan.cancel) return;
+		scan_functions(&scan.hints,&scan.buffer,FALSE,0,&scan.cancel);
+		for (int i = 0; i < scan.edit_count && !scan.cancel; ++i)
+			if (c_source(scan.edits[i].path))
+				scan_functions(&scan.hints,&scan.edits[i].buffer,FALSE,i+1,&scan.cancel);
+		if (!*scan.directory || scan.cancel) return;
+		int i = 0;
+		while (i < scan.hints.count && scan.hints.items[i].priority < INT_MAX/2) ++i;
+		if (i == scan.hints.count) return;
+	}
+	if (scan.definition) {
+		scan.definition_pos = definition_position(&scan.buffer,scan.pattern,&scan.cancel);
+		if (scan.definition_pos >= 0 || scan.cancel) return;
+		for (int i = 0; i < scan.edit_count && !scan.cancel; ++i) {
+			SearchEdit *edit = &scan.edits[i];
+			if (!c_source(edit->path)) continue;
+			scan.definition_pos = definition_position(&edit->buffer,scan.pattern,&scan.cancel);
+			if (scan.definition_pos >= 0) {
+				wcscpy_s(scan.destination,MAX_PATH,edit->path);
+				return;
+			}
+		}
+		if (!*scan.directory || scan.cancel) return;
+	}
 	if (scan.local) {
 		SearchFile file = {0};
 		scan.current = 0;
@@ -520,9 +563,17 @@ static void run_search(void)
 		WaitForSingleObject(helpers[i],INFINITE);
 		CloseHandle(helpers[i]);
 	}
+	if (scan.hint_lookup) return;
 	destroy_document(&scan.buffer);
 	if (!scan.cancel) {
-		if (scan.symbols) collect_symbols(cache,cache_count);
+		if (scan.definition) {
+			for (int i = 0; i < cache_count; ++i) {
+				if (!cache[i].definition_pos) continue;
+				scan.definition_pos = cache[i].definition_pos-1;
+				wcscpy_s(scan.destination,MAX_PATH,search_path(i));
+				break;
+			}
+		} else if (scan.symbols) collect_symbols(cache,cache_count);
 		else rank_hits();
 	}
 	for (int i = 0; i < cache_count; ++i) {
@@ -545,6 +596,7 @@ static DWORD WINAPI search_thread(void *unused)
 
 static void clear_search(void)
 {
+	free_hints(&scan.hints);
 	free_patterns(scan.rules,scan.rule_count);
 	free_names(scan.names,scan.count);
 	free_index(&scan.index);
@@ -557,6 +609,8 @@ static void clear_search(void)
 
 static void cancel_search(void)
 {
+	hints_pending = FALSE;
+	definition.name[0] = 0;
 	pending_search = open_selected = FALSE;
 	preview = NULL;
 	destroy_document(&uncached_preview);
@@ -600,10 +654,11 @@ static void update_preview(void)
 
 static BOOL copy_search_buffers(void)
 {
-	if ((*path || scan.local) && !init_document(&scan.buffer,doc.text,doc.length)) return FALSE;
+	BOOL code = scan.definition || scan.hint_lookup;
+	if ((*path || scan.local || code) && !init_document(&scan.buffer,doc.text,doc.length)) return FALSE;
 	if (scan.local) return TRUE;
 	for (int i = 0; i < tab_count; ++i) {
-		if (i == active_tab || !*tabs[i].name || !tab_dirty(i)) continue;
+		if (i == active_tab || !*tabs[i].name || (!tab_dirty(i) && !(code && !*root))) continue;
 		if (!scan.edits) {
 			scan.edits = calloc(tab_count-1,sizeof(SearchEdit));
 			if (!scan.edits) return FALSE;
@@ -616,6 +671,24 @@ static BOOL copy_search_buffers(void)
 	return TRUE;
 }
 
+static void finish_definition(void)
+{
+	int pos = scan.definition_pos;
+	wchar_t file[MAX_PATH], name[MAX_PATH];
+	wcscpy_s(file,MAX_PATH,scan.destination);
+	wcscpy_s(name,MAX_PATH,definition.name);
+	BOOL valid = !palette && IsWindowEnabled(window) && definition.document == document_id &&
+		definition.revision == doc.revision && definition.cursor == doc.cursor;
+	cancel_search();
+	if (!valid || pos < 0) return;
+	if (*file) {
+		UINT before = document_id;
+		change_document(open_existing,file);
+		if (before == document_id) return;
+	}
+	if (pos < doc.length && !wcsncmp(doc.text+pos,name,wcslen(name))) center_selection(pos,pos);
+}
+
 static void poll_search(void)
 {
 	if (worker) {
@@ -625,6 +698,25 @@ static void poll_search(void)
 		CloseHandle(worker);
 		worker = NULL;
 		if (scan.cancel) clear_search();
+		else if (scan.hint_lookup) {
+			if (hints_held && hint_document == document_id && hint_revision == doc.revision) {
+				free_hints(&hints);
+				hints = scan.hints;
+				scan.hints = (HintList){0};
+				int count = 0;
+				for (int i = 0; i < hints.count; ++i) {
+					if (!hints.items[i].label) continue;
+					hints.items[i].name = (CToken){0};
+					hints.items[count++] = hints.items[i];
+				}
+				hints.count = count;
+				if (count > 1) qsort(hints.items,count,sizeof(*hints.items),compare_hints);
+			}
+			cancel_search();
+			redraw();
+			return;
+		}
+		else if (scan.definition) { finish_definition(); return; }
 		else {
 			KillTimer(window,3);
 			if (scan.symbols) {
@@ -648,20 +740,25 @@ static void poll_search(void)
 	KillTimer(window,3);
 	if (!pending_search) return;
 	pending_search = FALSE;
+	scan.hint_lookup = hints_pending;
+	scan.definition = *definition.name != 0;
 	scan.symbols = palette == symbol_palette;
 	scan.local = scan.symbols && !symbols_all;
-	if (scan.symbols) {
+	if (scan.hint_lookup) {
+		scan.hints.first = max(0,top-rows);
+		scan.hints.last = min(doc.count-1,top+2*rows);
+	} else if (scan.symbols) {
 		int count = settings[0].symbol_count + settings[1].symbol_count;
 		if (!count) { scan.error = L"No add_symbol rules in .tkeditor"; redraw(); return; }
 		scan.rules = copy_patterns(NULL,count);
 		if (!scan.rules) { scan.error = L"Cannot copy symbol rules"; redraw(); return; }
 		scan.rule_count = count;
-	} else if (regex_mode != previous_search.regex || wcscmp(query.text,previous_search.pattern))
+	} else if (!scan.definition && (regex_mode != previous_search.regex || wcscmp(query.text,previous_search.pattern)))
 		forget_results(&previous_search);
 	scan.current = -1;
 	scan.width = tab_width;
-	scan.regex = !scan.symbols && regex_mode;
-	wcscpy_s(scan.pattern,MAX_PATH,query.text);
+	scan.regex = !scan.hint_lookup && !scan.definition && !scan.symbols && regex_mode;
+	if (!scan.hint_lookup) wcscpy_s(scan.pattern,MAX_PATH,scan.definition ? definition.name : query.text);
 	wcscpy_s(scan.directory,MAX_PATH,root);
 	wcscpy_s(scan.open_path,MAX_PATH,path);
 	if (!copy_search_buffers()) scan.error = L"Cannot copy open buffers";
@@ -670,7 +767,34 @@ static void poll_search(void)
 		if (worker) SetTimer(window,3,100,NULL); // Fallback for missed notifications.
 		else scan.error = L"Cannot start search";
 	}
+	if ((scan.definition || scan.hint_lookup) && !worker) {
+		hints_held = FALSE;
+		cancel_search();
+		report(ERROR_OUTOFMEMORY);
+	}
 	redraw();
+}
+
+static void hide_hints(void)
+{
+	if (!hints_held) return;
+	hints_held = FALSE;
+	if (hints_pending) cancel_search();
+	free_hints(&hints);
+	redraw();
+}
+
+static void update_hints(void)
+{
+	if (!hints_held) return;
+	BOOL same = hint_document == document_id && hint_revision == doc.revision;
+	if (same && (hints_pending || (hints.first <= max(0,top) && hints.last >= min(doc.count-1,top+rows)))) return;
+	cancel_search();
+	free_hints(&hints);
+	hint_document = document_id;
+	hint_revision = doc.revision;
+	hints_pending = pending_search = TRUE;
+	poll_search();
 }
 
 static void queue_search(BOOL typing)

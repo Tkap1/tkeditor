@@ -249,6 +249,28 @@ Click an option or use its shortcut. All three are off by default.
 
 **Up** and **Down** cycle through submitted queries. Reopening Find selects the last query for easy replacement. The query and history stay in memory for this session only. The three options persist in `%LOCALAPPDATA%\tkeditor\preferences.ini`. F3 uses the last submitted options until Enter starts another search.
 
+### Go to Definition
+
+Press **Ctrl+U** or choose **Go to Definition** from F1. The identifier at the caret takes priority, including when the caret is immediately after its last character. If there is no identifier there, the editor checks the mouse pointer. Names are case-sensitive and include underscores.
+
+The editor checks the current buffer, then unsaved C/C++ tabs, then C/C++ source and header files in the launch directory and its subdirectories. Without a launch directory it checks the current buffer and other open C/C++ files. It centers the first likely definition and reuses an existing tab when possible. A missing match leaves the caret in place.
+
+The built-in scanner recognizes function bodies with arbitrary prefixes, structs, classes, enums, unions and common global variable declarations. It skips comments, quoted text and preprocessor lines. It does not expand macros, resolve overloads or distinguish same-named symbols by scope.
+
+### Function argument hints
+
+Hold **Alt** to show muted teal parameter labels before arguments in visible C/C++ function calls. Release Alt to hide them. For example, the call `fbo_add_color(&fbo, GL_RGBA16F, GL_LINEAR, false);` appears as
+
+```cpp
+fbo_add_color(s_fbo* fbo: &fbo, u32 internal_format: GL_RGBA16F, u32 filtering: GL_LINEAR, b8 wrap: false);
+```
+
+Labels are visual only. Clicking a label places the caret at the start of its argument. Selections, edits, clipboard contents and saved files use the original text.
+
+An empty call such as `fbo_add_color()` shows the full parameter list. As you type, supplied arguments keep their labels and the remaining parameters appear after the caret when it is at the end of the argument list. You can also hold Alt right after typing `(` or a comma. Until you type the closing parenthesis, the scanner uses the opening line.
+
+Hints use the same source files and scanner as Go to Definition. They match the function name and prefer an exact argument count, then the shortest signature with room for all arguments (up to 128). A trailing comma reserves another argument. For equal counts, definitions take priority over prototypes. Overloads with the same argument count can be ambiguous.
+
 ### Go to Symbol
 
 Press **Ctrl+Shift+O** or choose **Go to Symbol** from F1. Define symbols in either `.tkeditor` with one ICU regular expression per line. For example, these rules list `struct Point` and `enum Color` by their full matched text.
@@ -308,6 +330,8 @@ The left gutter shows line numbers starting at 1, including blank lines. It high
 | Jump across a block of lines | Ctrl+Up / Ctrl+Down |
 | Go to the start or end of the document | Ctrl+Home / Ctrl+End |
 | Go to a line by number | Ctrl+G |
+| Go to C/C++ definition | Ctrl+U |
+| Show C/C++ function argument hints | Hold Alt |
 | Toggle line bookmark | Ctrl+Shift+X |
 | Next bookmark across files | Ctrl+Shift+C |
 | Extend selection | Shift with navigation keys, Shift+click or drag |
@@ -364,6 +388,7 @@ Use one tab per indentation level in C sources, headers, shaders and the build s
 - `cursors.h` creates and merges ordered cursor ranges. Multi-cursor edits and linked snippets share the batch replacement code in `document.h`. Undo stores the full span between the first and last edit, so edits across many lines can use more memory.
 - `palette.h` defines the action list, ranking, result navigation and Direct3D overlay. The active input field uses a separate `Document` with the shared editing handlers in `tkeditor.c`. Only visible results need match highlights.
 - `find.h` handles current-document matching, navigation, session history and persistent Find options.
+- `hints.h` matches calls to function signatures and maps positions between the original text and the displayed labels.
 - `search.h` distributes files across background threads, caches decoded text and merges per-file matches by score. Equal scores retain path, line and character order. It also manages previews and jump destinations.
 - `document.h` stores contiguous UTF-16 text and line start offsets. Binary search maps offsets to rows. Edits move the suffix and update affected offsets. This favors simple reads and fast appends. Edits near the start of large files and navigation along very long lines can be slow. Undo stores changed text and selection positions per operation until the document closes. A new edit discards redo history.
 - `files.h` converts UTF-8 and Windows-1252 files to and from the editor's UTF-16 buffer. Open builds a replacement document before releasing the old one.
