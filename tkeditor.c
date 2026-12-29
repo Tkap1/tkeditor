@@ -232,7 +232,12 @@ static int paint_carets(int i, int begin, int end, int origin, int y, int column
 static int tab_height(void) { return gpu.ch+14; }
 
 typedef struct { double from, target, start; } Motion;
-typedef struct { Motion x, y; int pos, column, row; } CaretMotion;
+typedef struct { double x, row, time; } TrailPoint;
+typedef struct {
+	Motion x, y;
+	int pos, column, row, trail_count;
+	TrailPoint trail[10]; // Include the fading tail and the final arrival sample.
+} CaretMotion;
 static CaretMotion *cursor_motion;
 static Motion scroll_motion;
 
@@ -273,6 +278,75 @@ static BOOL prepare_cursor_motion(void)
 	return TRUE;
 }
 
+static void paint_cursor_point(double x, double y, int origin, int columns, UINT opacity)
+{
+	if (opacity && x >= 0 && x <= columns && y > -1 && y <= rows+1)
+		draw_smooth_rect(origin+x*gpu.cw,tab_height()+pad+y*gpu.ch,2,gpu.ch,RGB(118,216,232),opacity);
+}
+
+// Two passes of Chaikin corner cutting round turns while keeping both ends fixed.
+static void draw_trail(TrailSection *points, int count, int capacity)
+{
+	assert(count >= 2 && count <= capacity/4);
+	for (int pass = 0; count > 2 && pass < 2; ++pass) {
+		points[2*count-1] = points[count-1];
+		for (int i = count-1; i > 0; --i) {
+			TrailSection a = points[i-1], b = points[i];
+			for (int j = 0; j < 2; ++j) {
+				double t = j ? 0.75 : 0.25;
+				points[2*i-1+j] = (TrailSection){a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,
+					0,0,a.fade+(b.fade-a.fade)*t};
+			}
+		}
+		count *= 2;
+	}
+	for (int i = 0; i < count; ++i) {
+		TrailSection a = points[max(0,i-1)], b = points[min(count-1,i+1)];
+		double dx = b.x-a.x, dy = b.y-a.y;
+		double length = sqrt(dx*dx+dy*dy);
+		if (length < 0.0001) {
+			// A reversal can put the neighboring points at the same position.
+			dx = 1; dy = 0; length = 1;
+		}
+		double radius = 2.5+(gpu.ch*0.42-2.5)*fabs(dx)/length;
+		points[i].nx = -dy*radius/length;
+		points[i].ny = dx*radius/length;
+	}
+	for (int i = 1; i < count; ++i) {
+		TrailSection a = points[i-1], b = points[i];
+		if (max(a.y,b.y) < tab_height()-gpu.ch || min(a.y,b.y) > gpu.height+gpu.ch) continue;
+		draw_strip(a,b,i == 1,i == count-1,1.6,RGB(45,180,255),0.25);
+		draw_strip(a,b,i == 1,i == count-1,1,RGB(90,222,255),0.85);
+	}
+}
+
+static void paint_cursor_trail(CaretMotion *m, TrailPoint head, double now, double view, int origin)
+{
+	const double lifetime = 0.2;
+	double fade = 1-(now-head.time)/lifetime;
+	TrailSection points[4*(_countof(m->trail)+1)];
+	points[0] = (TrailSection){origin+head.x*gpu.cw+1,tab_height()+pad+(head.row-view+0.5)*gpu.ch,0,0,fade};
+	int count = 1;
+	for (int i = 0; i < m->trail_count; ++i) {
+		if (fade <= 0) { m->trail_count = i; break; }
+		TrailPoint tail = m->trail[i];
+		double next = 1-(now-tail.time)/lifetime;
+		double dx = (tail.x-head.x)*gpu.cw, dy = (tail.row-head.row)*gpu.ch;
+		if (next < 0) {
+			double fraction = fade/(fade-next);
+			dx *= fraction;
+			dy *= fraction;
+			m->trail_count = i+1;
+			next = 0;
+		}
+		TrailSection prev = points[count-1];
+		if (dx || dy) points[count++] = (TrailSection){prev.x+dx,prev.y+dy,0,0,next};
+		head = tail;
+		fade = next;
+	}
+	if (count > 1) draw_trail(points,count,_countof(points));
+}
+
 static void paint_moving_carets(double now, double view, int origin, int columns, BOOL reset, BOOL *moving)
 {
 	static unsigned long long revision;
@@ -291,10 +365,24 @@ static void paint_moving_carets(double now, double view, int origin, int columns
 		}
 		BOOL traveling = FALSE;
 		double x = interpolate(&m->x,m->column-left,now,cursor_smoothness,reset,&traveling);
-		double y = interpolate(&m->y,m->row,now,cursor_smoothness,reset,&traveling)-view;
+		double row = interpolate(&m->y,m->row,now,cursor_smoothness,reset,&traveling);
 		if (traveling) *moving = TRUE;
-		if (visible && (blink || traveling) && x >= 0 && x <= columns && y > -1 && y <= rows+1)
-			draw_smooth_rect(origin+x*gpu.cw,tab_height()+pad+y*gpu.ch,2,gpu.ch,RGB(118,216,232));
+		if (reset || !visible) m->trail_count = 0;
+		if (!visible) continue;
+		// Keep the final point's timestamp fixed so the entire trail fades at rest.
+		TrailPoint head = {x,row,now};
+		BOOL arrived = !traveling && m->trail_count && (m->trail[0].x != x || m->trail[0].row != row);
+		if (arrived || (traveling && (!m->trail_count || now-m->trail[0].time >= 0.025))) {
+			if (m->trail_count == (int)_countof(m->trail)) --m->trail_count;
+			memmove(m->trail+1,m->trail,m->trail_count*sizeof(TrailPoint));
+			m->trail[0] = head;
+			++m->trail_count;
+		}
+		if (m->trail_count) {
+			paint_cursor_trail(m,traveling ? head : m->trail[0],now,view,origin);
+			if (m->trail_count) *moving = TRUE;
+		}
+		if (blink || traveling || m->trail_count) paint_cursor_point(x,row-view,origin,columns,255);
 	}
 }
 

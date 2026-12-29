@@ -1872,7 +1872,26 @@ static void frame_loop_tests(void)
 {
 	cursor_smoothness = 0.1;
 	simulate_visible = TRUE;
+	SetFocus(window);
 	assert(paint(400,200) && !animating);
+	assert(GetFocus() == window && motion_count == 1);
+	// Use a controlled clock to separate the movement from the fade.
+	BOOL moving = FALSE;
+	move_caret(&doc,0,FALSE);
+	paint_moving_carets(1,0,50,30,FALSE,&moving);
+	assert(moving && cursor_motion->trail_count == 1);
+	paint_moving_carets(1.05,0,50,30,FALSE,&moving);
+	assert(cursor_motion->trail_count == 2);
+	moving = FALSE;
+	paint_moving_carets(1.11,0,50,30,FALSE,&moving);
+	assert(moving && cursor_motion->trail_count == 3);
+	moving = FALSE;
+	paint_moving_carets(1.32,0.5,50,30,FALSE,&moving);
+	assert(!moving && !cursor_motion->trail_count);
+	move_caret(&doc,1,FALSE);
+	paint_moving_carets(1.35,0,50,30,TRUE,&moving);
+	assert(!moving && !cursor_motion->trail_count);
+	flush_batch();
 	assert(PostMessageW(window,WM_KEYDOWN,VK_LEFT,0));
 	assert(SetTimer(window,6,350,stop_test_loop));
 	assert(!editor_loop());
@@ -1880,11 +1899,12 @@ static void frame_loop_tests(void)
 	int before = submissions;
 	assert(SetTimer(window,6,50,stop_test_loop));
 	assert(!editor_loop() && submissions == before);
+	SetFocus(NULL);
 	simulate_visible = FALSE;
 	cursor_smoothness = 0;
 	press_key(VK_RIGHT,FALSE,FALSE);
 	assert(doc.cursor == 1);
-	puts("Frame-driven animation and idle wait passed");
+	puts("Cursor trail, frame-driven animation and idle wait passed");
 }
 
 static void rendering(void)
@@ -1905,7 +1925,19 @@ static void rendering(void)
 	color_settings();
 	paint(400, 200);
 	assert(gpu.target);
-	draw_smooth_rect(300.25,120.5,2,gpu.ch,RGB(255,255,255));
+	draw_smooth_rect(300.25,120.5,2,gpu.ch,RGB(255,255,255),255);
+	CaretMotion trail = {.trail_count = 1, .trail = {{6,3,0.84}}};
+	paint_cursor_trail(&trail,(TrailPoint){0,3,1},1,1,240);
+	// A page-sized jump with no intermediate samples and the view scrolled by 10 rows.
+	trail.trail[0] = (TrailPoint){0,8,0.9};
+	paint_cursor_trail(&trail,(TrailPoint){0,22,1},1,10,360);
+	// A 3:4 diagonal split at (125.5,145.5), with a five-pixel half width.
+	TrailSection a = {85.5,115.5,-3,4,1}, b = {125.5,145.5,-3,4,1}, c = {165.5,175.5,-3,4,1};
+	draw_strip(a,b,TRUE,FALSE,1,RGB(255,255,255),1);
+	draw_strip(b,c,FALSE,TRUE,1,RGB(255,255,255),1);
+	// Double back at a steep angle, as when moving between uneven lines.
+	TrailSection turn[12] = {{208,116,0,0,0.6},{300,150,0,0,0.6},{208,184,0,0,0.6}};
+	draw_trail(turn,3,_countof(turn));
 	flush_batch();
 	ID3D11Resource *back;
 	ID3D11RenderTargetView_GetResource(gpu.target, &back);
@@ -1920,6 +1952,25 @@ static void rendering(void)
 	D3D11_MAPPED_SUBRESOURCE map;
 	assert(SUCCEEDED(ID3D11DeviceContext_Map(gpu.ctx, (ID3D11Resource*)copy, 0, D3D11_MAP_READ, 0, &map)));
 	int origin = text_origin();
+	BYTE *diagonal = (BYTE*)map.pData+145*map.RowPitch+125*4;
+	assert(diagonal[0] == 255 && diagonal[-4] == 255 && diagonal[4] == 255);
+	BYTE *side = diagonal+4*map.RowPitch-3*4;
+	assert(side[0] > 110 && side[0] < 170);
+	assert(side[-4] < side[0] && side[4] > side[0]);
+	BYTE *cap = (BYTE*)map.pData+115*map.RowPitch+85*4;
+	assert(cap[0] > 110 && cap[0] < 170 && cap[-4] < cap[0] && cap[4] > cap[0]);
+	for (int y = 146; y <= 153; ++y) {
+		BYTE *line = (BYTE*)map.pData+y*map.RowPitch;
+		assert(line[277*4] > 120 && line[277*4] < 190);
+		assert(line[300*4] < 50);
+	}
+	BYTE *trace = (BYTE*)map.pData+(tab_height()+pad+2*gpu.ch+gpu.ch/2)*map.RowPitch+240*4;
+	assert(trace[4*gpu.cw] > trace[16*gpu.cw] && trace[16*gpu.cw] > trace[0]);
+	for (int x = 1; x <= 6*gpu.cw; ++x) assert(trace[x*4] > trace[0]);
+	for (int y = tab_height()+pad; y < 200; ++y) {
+		BYTE *line = (BYTE*)map.pData+y*map.RowPitch;
+		assert(line[360*4] > 100 && line[362*4] > 100);
+	}
 	BYTE *edge = (BYTE*)map.pData+121*map.RowPitch+300*4;
 	assert(edge[4] == 255 && edge[0] < edge[4] && edge[0] > edge[8] && edge[8] > edge[12]);
 	assert(edge[3] == 255 && edge[7] == 255 && edge[11] == 255);
@@ -1990,7 +2041,7 @@ static void rendering(void)
 		assert(needs_redraw);
 		render_before_blocking();
 		assert(SUCCEEDED(gpu.frame_error));
-		SendMessageW(window, WM_KEYDOWN, VK_BACK, 0);
+		press_key(VK_BACK,FALSE,FALSE);
 		assert(needs_redraw);
 		render_before_blocking();
 		assert(SUCCEEDED(gpu.frame_error) && !wcscmp(doc.text,L"M"));

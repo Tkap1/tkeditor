@@ -10,6 +10,7 @@
 typedef struct {
 	float x, y, w, h, u, v;
 	UINT color;
+	float normal_x, normal_y, alpha_delta, strip_flags;
 } Quad;
 
 static struct {
@@ -69,10 +70,11 @@ static BOOL init_renderer(HWND window)
 	D3D11_INPUT_ELEMENT_DESC elements[] = {
 		{"RECT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_INSTANCE_DATA,1},
 		{"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,16,D3D11_INPUT_PER_INSTANCE_DATA,1},
-		{"COLOR",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,24,D3D11_INPUT_PER_INSTANCE_DATA,1}
+		{"COLOR",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,24,D3D11_INPUT_PER_INSTANCE_DATA,1},
+		{"SWEEP",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,28,D3D11_INPUT_PER_INSTANCE_DATA,1}
 	};
 	ID3D11InputLayout *layout;
-	check(ID3D11Device_CreateInputLayout(dev, elements, 3, vs_code, sizeof(vs_code), &layout));
+	check(ID3D11Device_CreateInputLayout(dev, elements, _countof(elements), vs_code, sizeof(vs_code), &layout));
 	ID3D11DeviceContext_IASetInputLayout(ctx, layout);
 	ID3D11InputLayout_Release(layout);
 	ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
@@ -191,7 +193,28 @@ static void draw_rgba(int x, int y, int w, int h, UINT color, UINT key)
 	}
 	gpu.batch[gpu.used++] = (Quad){
 		2.0f*x/gpu.width-1, 1-2.0f*y/gpu.height, 2.0f*w/gpu.width, -2.0f*h/gpu.height,
-		(slot%32)/32.0f, (slot/32)/32.0f, color};
+		(slot%32)/32.0f, (slot/32)/32.0f, color,0,0,0,0};
+}
+
+// Each neighboring pair shares the same cross section at the bend.
+typedef struct { double x, y, nx, ny, fade; } TrailSection;
+
+static void draw_strip(TrailSection a, TrailSection b, BOOL first, BOOL last,
+	double scale, UINT color, double opacity)
+{
+	if (gpu.used == _countof(gpu.batch)) flush_batch();
+	double sx = 2.0/gpu.width, sy = -2.0/gpu.height;
+	double ra = sqrt(a.nx*a.nx+a.ny*a.ny), rb = sqrt(b.nx*b.nx+b.ny*b.ny);
+	assert(ra > 0 && rb > 0);
+	// Add one pixel outside the visible stroke for antialiasing.
+	if (first) { a.x -= a.ny/ra; a.y += a.nx/ra; }
+	if (last) { b.x += b.ny/rb; b.y -= b.nx/rb; }
+	double sa = scale+1/ra, sb = scale+1/rb;
+	gpu.batch[gpu.used++] = (Quad){
+		(float)(a.x*sx-1), (float)(a.y*sy+1), (float)(b.x*sx-1), (float)(b.y*sy+1),
+		(float)(a.nx*sa*sx), (float)(a.ny*sa*sy), color | ((UINT)(a.fade*opacity*255+0.5)<<24),
+		(float)(b.nx*sb*sx), (float)(b.ny*sb*sy), (float)((b.fade-a.fade)*opacity),
+		(float)(1+first+2*last)};
 }
 
 static void draw_quad(int x, int y, int w, int h, UINT color, UINT key)
@@ -200,17 +223,17 @@ static void draw_quad(int x, int y, int w, int h, UINT color, UINT key)
 }
 
 // Blend only the edges of a fractional rectangle. Text stays pixel aligned.
-static void draw_smooth_rect(double x, double y, int w, int h, UINT color)
+static void draw_smooth_rect(double x, double y, int w, int h, UINT color, UINT opacity)
 {
 	int left = (int)floor(x), top = (int)floor(y);
 	double dx = x-left, dy = y-top;
-	if (!dx && !dy) { draw_quad(left,top,w,h,color,0); return; }
+	if (!dx && !dy) { draw_rgba(left,top,w,h,color | (opacity<<24),0); return; }
 	int xs[] = {left,left+1,left+w,left+w+1};
 	int ys[] = {top,top+1,top+h,top+h+1};
 	double horizontal[] = {1-dx,1,dx}, vertical[] = {1-dy,1,dy};
 	for (int j = 0; j < 3; ++j) {
 		for (int i = 0; i < 3; ++i) {
-			UINT alpha = (UINT)(255*horizontal[i]*vertical[j]+0.5);
+			UINT alpha = (UINT)(opacity*horizontal[i]*vertical[j]+0.5);
 			if (alpha) draw_rgba(xs[i],ys[j],xs[i+1]-xs[i],ys[j+1]-ys[j],color | (alpha<<24),0);
 		}
 	}
