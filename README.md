@@ -339,13 +339,15 @@ With unsaved edits, the editor keeps your buffer and checks again when you save.
 
 ## Implementation
 
-The renderer clears each frame to an opaque background and preserves that opacity while blending glyphs. The flip-model swap chain uses `Present(0, 0)` so newer frames can replace queued frames during rapid typing. The editor still renders only on demand. A failed resize, render target setup or vertex upload skips presentation. The editor retries on the next repaint or 500 ms settings tick. A new Direct3D failure code and client size go to the debugger through `OutputDebugStringW`. Persistent device loss may still require restarting the editor.
+The main loop processes input, samples animation positions using elapsed time and draws whenever the view changes or motion is active. It waits for messages and the DXGI frame latency handle together so input can arrive while a frame is pending. The swap chain allows one queued frame. Animation frames use `Present(1, 0)` for display synchronization. Single updates such as typing without animation use `Present(0, 0)`. When idle the loop sleeps until a message arrives. Moving carets blend their edges for fractional pixel positions. Text stays aligned to whole pixels.
 
-The hidden-window tests compare 32 frames across caret blinks, check that only the caret changes, exercise repeated typing and deletion, and force a failed resize followed by recovery. These tests inspect the application's frames before desktop composition. They cannot detect a display driver or compositor glitch after presentation.
+The renderer clears each frame to an opaque background and preserves that opacity while blending glyphs. A failed resize, render target setup or vertex upload skips presentation. The editor retries on the next redraw or 500 ms settings tick. A new Direct3D failure code and client size go to the debugger through `OutputDebugStringW`. Persistent device loss may still require restarting the editor.
+
+The hidden-window tests compare 32 frames across caret blinks, check that only the caret changes, exercise repeated typing and deletion, and force a failed resize followed by recovery. The loop test checks continued animation and idle sleep using the real DXGI frame event, simulating a visible display when DXGI reports the hidden window as occluded. These tests cannot measure visible frame pacing or detect a compositor glitch after presentation.
 
 Use one tab per indentation level in C sources, headers, shaders and the build script.
 
-- `tkeditor.c` owns the Win32 message loop, view, input and commands. Repainting is event-driven. The caret timer runs while focused.
+- `tkeditor.c` owns the frame loop, view, input and commands. `WM_PAINT` requests a frame. The caret blink timer runs while focused.
 - `snippets.h` expands the selected template, tracks numbered stops in document order and applies linked changes through the document's range replacement and undo code. Active stops are independent of settings reloads.
 - `cursors.h` creates and merges ordered cursor ranges. Multi-cursor edits and linked snippets share the batch replacement code in `document.h`. Undo stores the full span between the first and last edit, so edits across many lines can use more memory.
 - `palette.h` defines the action list, ranking, result navigation and Direct3D overlay. The active input field uses a separate `Document` with the shared editing handlers in `tkeditor.c`. Only visible results need match highlights.

@@ -1,8 +1,22 @@
 #include "render.h"
 // Count submissions while still presenting through the real swap chain.
 static int submissions, synced_submissions;
+static BOOL simulate_visible;
+static HRESULT test_present(IDXGISwapChain *swap,UINT sync,UINT flags)
+{
+	++submissions;
+	synced_submissions += !!sync;
+	HRESULT hr = swap->lpVtbl->Present(swap,sync,flags);
+	// A hidden test window reports occlusion. Simulate a visible display
+	// for the loop test while still exercising the real frame event.
+	if (simulate_visible && hr == DXGI_STATUS_OCCLUDED) {
+		Sleep(8);
+		return S_OK;
+	}
+	return hr;
+}
 #undef IDXGISwapChain_Present
-#define IDXGISwapChain_Present(s, sync, flags) (++submissions, synced_submissions += !!(sync), (s)->lpVtbl->Present(s, sync, flags))
+#define IDXGISwapChain_Present test_present
 // Exercise the real clipboard conversion and editing paths without replacing
 // the user's Windows clipboard.
 static HGLOBAL test_clipboard;
@@ -1847,6 +1861,32 @@ static void python_tests(void)
 		"Python unavailable message passed, interpreter tests skipped");
 }
 
+static void CALLBACK stop_test_loop(HWND hwnd,UINT message,UINT_PTR id,DWORD time)
+{
+	(void)message; (void)time;
+	KillTimer(hwnd,id);
+	PostQuitMessage(0);
+}
+
+static void frame_loop_tests(void)
+{
+	cursor_smoothness = 0.1;
+	simulate_visible = TRUE;
+	assert(paint(400,200) && !animating);
+	assert(PostMessageW(window,WM_KEYDOWN,VK_LEFT,0));
+	assert(SetTimer(window,6,350,stop_test_loop));
+	assert(!editor_loop());
+	assert(!doc.cursor && synced_submissions >= 2 && !animating && !needs_redraw);
+	int before = submissions;
+	assert(SetTimer(window,6,50,stop_test_loop));
+	assert(!editor_loop() && submissions == before);
+	simulate_visible = FALSE;
+	cursor_smoothness = 0;
+	press_key(VK_RIGHT,FALSE,FALSE);
+	assert(doc.cursor == 1);
+	puts("Frame-driven animation and idle wait passed");
+}
+
 static void rendering(void)
 {
 	assert(init_document(&doc, NULL, 0));
@@ -1865,6 +1905,8 @@ static void rendering(void)
 	color_settings();
 	paint(400, 200);
 	assert(gpu.target);
+	draw_smooth_rect(300.25,120.5,2,gpu.ch,RGB(255,255,255));
+	flush_batch();
 	ID3D11Resource *back;
 	ID3D11RenderTargetView_GetResource(gpu.target, &back);
 	D3D11_TEXTURE2D_DESC desc;
@@ -1878,6 +1920,10 @@ static void rendering(void)
 	D3D11_MAPPED_SUBRESOURCE map;
 	assert(SUCCEEDED(ID3D11DeviceContext_Map(gpu.ctx, (ID3D11Resource*)copy, 0, D3D11_MAP_READ, 0, &map)));
 	int origin = text_origin();
+	BYTE *edge = (BYTE*)map.pData+121*map.RowPitch+300*4;
+	assert(edge[4] == 255 && edge[0] < edge[4] && edge[0] > edge[8] && edge[8] > edge[12]);
+	assert(edge[3] == 255 && edge[7] == 255 && edge[11] == 255);
+	assert(edge[4-(int)map.RowPitch] > edge[8] && edge[4-(int)map.RowPitch] < edge[0]);
 	int cells[] = {origin-2*pad-gpu.cw, origin}; // line 1 and the typed M
 	for (int i = 0; i < 2; ++i) {
 		int bright = 0;
@@ -1915,6 +1961,7 @@ static void rendering(void)
 		}
 		assert(changed == (frame%2)*2*gpu.ch);
 		ID3D11DeviceContext_Unmap(gpu.ctx, (ID3D11Resource*)copy, 0);
+		assert(WaitForSingleObject(gpu.frame_event,2000) == WAIT_OBJECT_0);
 		assert(SUCCEEDED(IDXGISwapChain_Present(gpu.swap, 0, 0)));
 	}
 	free(baseline);
@@ -1926,24 +1973,31 @@ static void rendering(void)
 	assert(client.right != gpu.width || client.bottom != gpu.height);
 	int before = submissions;
 	SendMessageW(window, WM_PAINT, 0, 0);
+	assert(needs_redraw && gpu.target && submissions == before);
+	render_before_blocking();
 	assert(!gpu.target);
 	assert(FAILED(gpu.frame_error));
 	assert(submissions == before);
 	ID3D11Resource_Release(back);
 	SendMessageW(window, WM_PAINT, 0, 0);
+	assert(frame_ready);
+	render_before_blocking();
 	assert(gpu.target && submissions == before+1);
 	assert(SUCCEEDED(gpu.frame_error));
-	// Exercise the actual paint handler between edits at a stable size.
+	// Input alone should request a frame without needing a WM_PAINT.
 	for (int i = 0; i < 32; ++i) {
 		SendMessageW(window, WM_CHAR, 'a'+i%26, 0);
-		SendMessageW(window, WM_PAINT, 0, 0);
+		assert(needs_redraw);
+		render_before_blocking();
 		assert(SUCCEEDED(gpu.frame_error));
 		SendMessageW(window, WM_KEYDOWN, VK_BACK, 0);
-		SendMessageW(window, WM_PAINT, 0, 0);
+		assert(needs_redraw);
+		render_before_blocking();
 		assert(SUCCEEDED(gpu.frame_error) && !wcscmp(doc.text,L"M"));
 	}
 	assert(submissions == before+65 && !synced_submissions);
 	puts("Caret frame stability and failed resize recovery passed");
+	frame_loop_tests();
 	assert(DeleteFileW(settings[0].file));
 	SendMessageW(window, WM_TIMER, 2, 0);
 	assert(!highlight_line(&doc, 0, 0, 1));

@@ -18,5 +18,5 @@ Texture2D atlas;
 SamplerState nearest;
 float4 ps(Vertex v) : SV_Target
 {
-	return float4(v.color.rgb, atlas.Sample(nearest, v.uv).r);
+	return float4(v.color.rgb, v.color.a * atlas.Sample(nearest, v.uv).r);
 }

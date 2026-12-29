@@ -1,6 +1,8 @@
 #pragma once
 #define COBJMACROS
 #include <d3d11.h>
+#include <dxgi1_3.h>
+#include <math.h>
 #include "document.h"
 #include "build/vs.h"
 #include "build/ps.h"
@@ -14,6 +16,7 @@ static struct {
 	ID3D11Device *device;
 	ID3D11DeviceContext *ctx;
 	IDXGISwapChain *swap;
+	HANDLE frame_event;
 	ID3D11RenderTargetView *target;
 	ID3D11Texture2D *atlas;
 	ID3D11Buffer *instances;
@@ -35,7 +38,8 @@ static BOOL init_renderer(HWND window)
 		.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM,
 		.SampleDesc.Count = 1, .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
 		.BufferCount = 2, .OutputWindow = window, .Windowed = TRUE,
-		.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD
+		.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
+		.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
 	};
 	D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
 	HRESULT result = D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
@@ -43,6 +47,13 @@ static BOOL init_renderer(HWND window)
 	if (FAILED(result))
 		check(D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_WARP, NULL,
 			0, &level, 1, D3D11_SDK_VERSION, &desc, &gpu.swap, &gpu.device, NULL, &gpu.ctx));
+
+	IDXGISwapChain2 *swap2;
+	check(IDXGISwapChain_QueryInterface(gpu.swap,&IID_IDXGISwapChain2,(void**)&swap2));
+	result = IDXGISwapChain2_SetMaximumFrameLatency(swap2,1);
+	gpu.frame_event = IDXGISwapChain2_GetFrameLatencyWaitableObject(swap2);
+	IDXGISwapChain2_Release(swap2);
+	if (FAILED(result) || !gpu.frame_event) return FALSE;
 
 	ID3D11Device *dev = gpu.device;
 	ID3D11DeviceContext *ctx = gpu.ctx;
@@ -123,7 +134,8 @@ static BOOL begin_frame(int width, int height)
 		ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
 		if (gpu.target) ID3D11RenderTargetView_Release(gpu.target);
 		gpu.target = NULL;
-		check(IDXGISwapChain_ResizeBuffers(gpu.swap, 0, width, height, DXGI_FORMAT_UNKNOWN, 0));
+		check(IDXGISwapChain_ResizeBuffers(gpu.swap, 0, width, height, DXGI_FORMAT_UNKNOWN,
+			DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT));
 		ID3D11Texture2D *back;
 		check(IDXGISwapChain_GetBuffer(gpu.swap, 0, &IID_ID3D11Texture2D, (void**)&back));
 		HRESULT hr = ID3D11Device_CreateRenderTargetView(gpu.device, (ID3D11Resource*)back,
@@ -160,7 +172,7 @@ static void flush_batch(void)
 }
 
 // Slot zero is a white mask for selection rectangles and the caret.
-static void draw_quad(int x, int y, int w, int h, UINT color, UINT key)
+static void draw_rgba(int x, int y, int w, int h, UINT color, UINT key)
 {
 	UINT slot = key ? 1 + key % 1023 : 0;
 	if (gpu.used == _countof(gpu.batch)) flush_batch();
@@ -182,8 +194,31 @@ static void draw_quad(int x, int y, int w, int h, UINT color, UINT key)
 		(slot%32)/32.0f, (slot/32)/32.0f, color};
 }
 
+static void draw_quad(int x, int y, int w, int h, UINT color, UINT key)
+{
+	draw_rgba(x,y,w,h,color | 0xff000000u,key);
+}
+
+// Blend only the edges of a fractional rectangle. Text stays pixel aligned.
+static void draw_smooth_rect(double x, double y, int w, int h, UINT color)
+{
+	int left = (int)floor(x), top = (int)floor(y);
+	double dx = x-left, dy = y-top;
+	if (!dx && !dy) { draw_quad(left,top,w,h,color,0); return; }
+	int xs[] = {left,left+1,left+w,left+w+1};
+	int ys[] = {top,top+1,top+h,top+h+1};
+	double horizontal[] = {1-dx,1,dx}, vertical[] = {1-dy,1,dy};
+	for (int j = 0; j < 3; ++j) {
+		for (int i = 0; i < 3; ++i) {
+			UINT alpha = (UINT)(255*horizontal[i]*vertical[j]+0.5);
+			if (alpha) draw_rgba(xs[i],ys[j],xs[i+1]-xs[i],ys[j+1]-ys[j],color | (alpha<<24),0);
+		}
+	}
+}
+
 static void shutdown_renderer(void)
 {
+	if (gpu.frame_event) CloseHandle(gpu.frame_event);
 	if (gpu.dc) DeleteDC(gpu.dc);
 	if (gpu.bitmap) DeleteObject(gpu.bitmap);
 	if (gpu.font) DeleteObject(gpu.font);

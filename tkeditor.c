@@ -6,7 +6,6 @@
 #include <windowsx.h>
 #include <commdlg.h>
 #include <shellapi.h>
-#include <math.h>
 #pragma comment(lib, "shell32.lib")
 
 static HWND window;
@@ -18,7 +17,7 @@ static wchar_t root[MAX_PATH];
 static int top, left, rows, client_width, goal = -1;
 static double scroll_offset, cursor_smoothness, scroll_smoothness;
 static int first_slot, last_slot;
-static BOOL blink;
+static BOOL blink, needs_redraw, animating, frame_ready, resizing;
 enum { pad = 10, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
 	cmd_undo, cmd_redo, cmd_cut, cmd_copy, cmd_paste, cmd_all, cmd_exit, cmd_line, cmd_snippet,
 	cmd_delete_line, cmd_search, cmd_line_cursors, cmd_next_match, cmd_skip_match,
@@ -34,7 +33,7 @@ static void change_document(enum DocumentMode mode, const wchar_t *file);
 
 static void redraw(void)
 {
-	InvalidateRect(window, NULL, FALSE);
+	needs_redraw = TRUE;
 }
 
 static void title(void)
@@ -236,7 +235,6 @@ typedef struct { double from, target, start; } Motion;
 typedef struct { Motion x, y; int pos, column, row; } CaretMotion;
 static CaretMotion *cursor_motion;
 static Motion scroll_motion;
-static BOOL animating;
 
 static double interpolate(Motion *m, int target, double now, double seconds, BOOL reset, BOOL *moving)
 {
@@ -257,15 +255,6 @@ static double frame_time(void)
 	QueryPerformanceFrequency(&frequency);
 	QueryPerformanceCounter(&now);
 	return (double)now.QuadPart/frequency.QuadPart;
-}
-
-static void animation_timer(BOOL moving)
-{
-	if (moving == animating) return;
-	if (moving) {
-		if (!SetTimer(window,5,10,NULL)) { redraw(); return; }
-	} else KillTimer(window,5);
-	animating = moving;
 }
 
 static BOOL prepare_cursor_motion(void)
@@ -305,8 +294,7 @@ static void paint_moving_carets(double now, double view, int origin, int columns
 		double y = interpolate(&m->y,m->row,now,cursor_smoothness,reset,&traveling)-view;
 		if (traveling) *moving = TRUE;
 		if (visible && (blink || traveling) && x >= 0 && x <= columns && y > -1 && y <= rows+1)
-			draw_quad(origin+(int)round(x*gpu.cw),tab_height()+pad+(int)round(y*gpu.ch),
-				2,gpu.ch,RGB(118,216,232),0);
+			draw_smooth_rect(origin+x*gpu.cw,tab_height()+pad+y*gpu.ch,2,gpu.ch,RGB(118,216,232));
 	}
 }
 
@@ -388,12 +376,44 @@ static BOOL paint(int width, int height)
 		if (!caret_count && row == caret_row) draw_caret(doc.cursor,origin,y,columns);
 	}
 	if (motion_count) paint_moving_carets(now,view,origin,columns,reset_cursors,&moving);
-	animation_timer(moving);
+	animating = moving;
 	draw_quad(origin-pad, 0, 1, height, RGB(43,50,62), 0);
 	paint_tabs(width);
 	if (palette) paint_palette();
 	flush_batch();
 	return SUCCEEDED(gpu.frame_error);
+}
+
+static void render_frame(void)
+{
+	assert(frame_ready);
+	needs_redraw = FALSE;
+	RECT r;
+	if (!GetClientRect(window,&r) || IsIconic(window) || !r.right || !r.bottom) {
+		animating = FALSE;
+		return;
+	}
+	HRESULT previous_error = gpu.frame_error;
+	BOOL was_moving = animating;
+	if (paint(r.right,r.bottom)) {
+		frame_ready = FALSE;
+		gpu.frame_error = IDXGISwapChain_Present(gpu.swap,was_moving || animating,0);
+	}
+	// A failed resize skips Present. Keep the acquired frame for the retry.
+	if (gpu.frame_error != S_OK) animating = FALSE;
+	if (FAILED(gpu.frame_error) && previous_error != gpu.frame_error) {
+		wchar_t message[96];
+		swprintf_s(message,_countof(message),L"tkeditor frame failed (0x%08lX) at %ld x %ld\n",
+			(unsigned long)gpu.frame_error,r.right,r.bottom);
+		OutputDebugStringW(message);
+	}
+}
+
+// Native resize and confirmation dialogs run their own message loops.
+static void render_before_blocking(void)
+{
+	if (!frame_ready) frame_ready = WaitForSingleObject(gpu.frame_event,50) == WAIT_OBJECT_0;
+	if (frame_ready) render_frame();
 }
 
 static BOOL report(DWORD error)
@@ -587,7 +607,7 @@ static BOOL can_exit(void)
 	for (int i = 0; i < tab_count; ++i) {
 		if (!tab_dirty(i)) continue;
 		activate_tab(i);
-		UpdateWindow(window);
+		render_before_blocking();
 		if (!can_close()) return FALSE;
 	}
 	return TRUE;
@@ -1210,14 +1230,17 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		redraw();
 		return 0;
 	}
+	case WM_ENTERSIZEMOVE: resizing = TRUE; return 0;
+	case WM_EXITSIZEMOVE: resizing = FALSE; redraw(); return 0;
 	case WM_SIZE:
-		if (w == SIZE_MINIMIZED) animation_timer(FALSE);
+		if (w == SIZE_MINIMIZED) animating = FALSE;
 		if (gpu.cw && w != SIZE_MINIMIZED) {
 			rows = max(1, ((int)HIWORD(l)-tab_height()-2*pad)/gpu.ch);
 			update_scroll_limits();
 			client_width = LOWORD(l);
 			if (palette) select_result(selected);
 			redraw();
+			if (resizing) render_before_blocking();
 		}
 		return 0;
 	case WM_SETFOCUS: if (gpu.cw) reset_blink(); return 0;
@@ -1225,8 +1248,7 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 	case search_finished: if (worker) poll_search(); return 0;
 	case python_finished: finish_python(); return 0;
 	case WM_TIMER:
-		if (w == 5) redraw();
-		else if (w == 4) continue_find_count();
+		if (w == 4) continue_find_count();
 		else if (w == 3) poll_search();
 		else if (w == 2) {
 			check_document();
@@ -1235,26 +1257,10 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		}
 		else if (w == 1) { blink = !blink; redraw(); }
 		return 0;
-	case WM_PAINT: {
-		PAINTSTRUCT ps;
-		BeginPaint(hwnd, &ps);
-		RECT r;
-		GetClientRect(hwnd, &r);
-		if (gpu.swap && !IsIconic(hwnd) && r.right && r.bottom) {
-			HRESULT previous_error = gpu.frame_error;
-			// Let DXGI replace queued frames during bursts of input.
-			if (paint(r.right, r.bottom))
-				gpu.frame_error = IDXGISwapChain_Present(gpu.swap, 0, 0);
-			if (FAILED(gpu.frame_error) && previous_error != gpu.frame_error) {
-				wchar_t message[96];
-				swprintf_s(message, _countof(message), L"tkeditor frame failed (0x%08lX) at %ld x %ld\n",
-					(unsigned long)gpu.frame_error, r.right, r.bottom);
-				OutputDebugStringW(message);
-			}
-		}
-		EndPaint(hwnd, &ps);
+	case WM_PAINT:
+		ValidateRect(hwnd,NULL);
+		redraw();
 		return 0;
-	}
 	case WM_CLOSE: if (can_exit()) DestroyWindow(hwnd); return 0;
 	case WM_DESTROY: PostQuitMessage(0); return 0;
 	}
@@ -1305,6 +1311,29 @@ static void dispatch_editor_message(MSG *msg)
 	DispatchMessageW(msg);
 }
 
+static int editor_loop(void)
+{
+	for (;;) {
+		// Bound message processing so continuous input cannot starve the renderer.
+		MSG msg;
+		for (int i = 0; i < 128 && PeekMessageW(&msg,NULL,0,0,PM_REMOVE); ++i) {
+			if (msg.message == WM_QUIT) return (int)msg.wParam;
+			dispatch_editor_message(&msg);
+		}
+		BOOL draw = needs_redraw || animating;
+		if (draw && frame_ready) {
+			render_frame();
+			continue;
+		}
+		// While idle only input and background work wake us. Pump messages
+		// again after DXGI signals so the frame includes the newest input.
+		DWORD result = MsgWaitForMultipleObjectsEx(draw ? 1 : 0,&gpu.frame_event,
+			INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+		if (result == WAIT_FAILED) { report(GetLastError()); return 1; }
+		if (draw && result == WAIT_OBJECT_0) frame_ready = TRUE;
+	}
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 {
 	(void)prev; (void)args;
@@ -1344,8 +1373,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 		start_python(TRUE);
 		break;
 	}
-	MSG msg;
-	while (GetMessageW(&msg, NULL, 0, 0) > 0) dispatch_editor_message(&msg);
+	int result = editor_loop();
 	shutdown_renderer();
 	// On exit an active exchange owns the pipes until process teardown.
 	if (!python_job.thread) close_python();
@@ -1357,5 +1385,5 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 	finish_search();
 	free_find();
 	free_tabs();
-	return 0;
+	return result;
 }
