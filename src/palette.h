@@ -107,7 +107,8 @@ typedef struct { BYTE letters[MAX_PATH]; int span; } Highlight;
 static int match_score(const wchar_t *name, const wchar_t *q, Highlight *highlight)
 {
 	if (!*q) return 0;
-	const wchar_t *slash = wcsrchr(name, '\\');
+	BOOL symbols = palette == symbol_palette;
+	const wchar_t *slash = symbols ? NULL : wcsrchr(name, '\\');
 	int base = slash ? (int)(slash-name)+1 : 0;
 	int length = (int)wcslen(name), n = (int)wcslen(q), best = -1;
 	for (int start = 0; start+n <= length; ++start) {
@@ -122,8 +123,9 @@ static int match_score(const wchar_t *name, const wchar_t *q, Highlight *highlig
 		int gaps = pos-start-n;
 		int tier = start >= base ? 2 : 1;
 		if (!gaps) {
-			tier = start >= base ? 4 : 3;
-			if (start == base) tier = pos == length ? 7 : 5;
+			if (symbols) tier = 4 + match_edges(name,length,start,pos);
+			else if (start == base) tier = pos == length ? 7 : 5;
+			else tier = start >= base ? 4 : 3;
 			if (!start && pos == length) tier = 8;
 		}
 		int score = tier*10000 + boundaries*8 - gaps*12 - (start >= base ? start-base : start) - length;
@@ -137,7 +139,7 @@ static int match_score(const wchar_t *name, const wchar_t *q, Highlight *highlig
 				highlight->letters[j++] = 1;
 			}
 		}
-		if (tier >= 5) break;
+		if (tier >= (symbols ? 6 : 5)) break;
 	}
 	return best;
 }

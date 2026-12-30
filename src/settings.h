@@ -38,7 +38,7 @@ typedef struct {
 	wchar_t file[MAX_PATH];
 	FILETIME modified;
 	DWORD size;
-	BOOL present;
+	BOOL present, dirty;
 	int error_line, count, indentation_display_size;
 	NumberSetting scroll_offset, cursor_smoothness, scroll_smoothness;
 	ColorRule *rules;
@@ -51,6 +51,7 @@ typedef struct {
 } Settings;
 
 static Settings settings[2]; // executable, then launch directory
+#include "settings_watch.h"
 
 // Use the same winning definition for both the picker and its hotkey.
 static BOOL overridden_snippet(int layer, int index)
@@ -297,18 +298,26 @@ static BOOL reload_settings(Settings *s)
 	if (!*s->file) return FALSE;
 	if (!GetFileAttributesExW(s->file, GetFileExInfoStandard, &attr)) {
 		DWORD error = GetLastError();
+		if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION) {
+			if (watch_retry) SetEvent(watch_retry);
+			return FALSE;
+		}
 		if (!s->present || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)) return FALSE;
 		free_rules(s);
 		s->present = FALSE;
 		s->error_line = 0;
 		return TRUE;
 	}
-	if (s->present && !CompareFileTime(&attr.ftLastWriteTime, &s->modified) &&
+	if (!s->dirty && s->present && !CompareFileTime(&attr.ftLastWriteTime, &s->modified) &&
 		attr.nFileSizeLow == s->size) return FALSE;
 
 	Document source = {0};
 	DWORD error = load_file(&source, s->file);
-	if (error == ERROR_SHARING_VIOLATION || error == ERROR_FILE_NOT_FOUND) return FALSE;
+	if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_FILE_NOT_FOUND) {
+		if (watch_retry) SetEvent(watch_retry);
+		return FALSE;
+	}
+	s->dirty = FALSE;
 	Settings next = {0};
 	if (!error) next.rules = calloc(source.count, sizeof(ColorRule));
 	s->error_line = next.rules ? 0 : -1;

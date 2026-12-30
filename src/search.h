@@ -250,6 +250,11 @@ static BOOL search_letter(const wchar_t *text, const wchar_t *pattern)
 	return same_letter(*text,*pattern);
 }
 
+static int match_edges(const wchar_t *text, int length, int start, int end)
+{
+	return (!start || !u_isalnum(text[start-1])) + (end == length || !u_isalnum(text[end]));
+}
+
 // Find a subsequence, then walk back to trim loose starts before emitting
 // this occurrence. The next search starts after this match.
 static BOOL fuzzy_occurrence(const wchar_t *text, int length, int *a, int *b, int *score)
@@ -269,7 +274,7 @@ static BOOL fuzzy_occurrence(const wchar_t *text, int length, int *a, int *b, in
 		while (!search_letter(text+--start,scan.pattern+i)) {}
 	}
 	int gaps = end-start-n;
-	int edge = (!start || !u_isalnum(text[start-1])) + (end == length || !u_isalnum(text[end]));
+	int edge = match_edges(text,length,start,end);
 	*score = (gaps ? 0 : 10000) + edge*100 + (!gaps && !wmemcmp(text+start,scan.pattern,n) ? 50 : 0)
 		- min(gaps,1000000)*10;
 	*a = start;

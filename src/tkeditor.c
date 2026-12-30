@@ -156,9 +156,14 @@ static const wchar_t *tab_path(int i)
 	return i == active_tab ? path : tabs[i].name;
 }
 
+static Document *tab_document(int i)
+{
+	return i == active_tab ? &doc : &tabs[i].buffer;
+}
+
 static BOOL tab_dirty(int i)
 {
-	Document *d = i == active_tab ? &doc : &tabs[i].buffer;
+	Document *d = tab_document(i);
 	return d->saved != d->revision;
 }
 
@@ -428,7 +433,12 @@ static void paint_tabs(int width)
 	for (int i = first_tab, x = 0; i < tab_count && x+size <= width; ++i, x += size) {
 		BOOL active = i == active_tab;
 		UINT ink = active ? RGB(235,239,245) : RGB(151,161,178);
-		draw_quad(x,0,size-1,height,active ? RGB(19,22,28) : RGB(32,36,44),0);
+		UINT background = active ? RGB(19,22,28) : RGB(32,36,44);
+		if (tab_document(i)->missing) {
+			background = active ? RGB(103,39,47) : RGB(75,34,41);
+			ink = active ? RGB(255,221,221) : RGB(255,155,155);
+		}
+		draw_quad(x,0,size-1,height,background,0);
 		if (active) draw_quad(x,0,size-1,2,RGB(64,175,245),0);
 		const wchar_t *name = wcsrchr(tab_path(i),L'\\');
 		wchar_t blank[32];
@@ -445,6 +455,14 @@ static void paint_tabs(int width)
 		} else label(x+pad,7,name,cells,ink,NULL);
 		if (tab_dirty(i)) label(x+size-2*pad,7,L"\x25cf",1,ink,NULL);
 	}
+}
+
+static int settings_error_row(void)
+{
+	for (int i = 0; i < 2; ++i)
+		if (settings[i].error_line > 0 && !_wcsicmp(settings[i].file,path))
+			return settings[i].error_line-1;
+	return -1;
 }
 
 static BOOL paint(int width, int height)
@@ -464,6 +482,7 @@ static BOOL paint(int width, int height)
 	int cw = gpu.cw, ch = gpu.ch;
 	int origin = text_origin(), columns = visible_columns();
 	int caret_row = row_of(&doc, doc.cursor), stop = 0, caret = 0;
+	int error_row = settings_error_row();
 	if (caret_count) a = b = 0;
 	int first = (int)floor(view);
 	int mark = bookmark_index(doc.bookmarks,first);
@@ -471,7 +490,9 @@ static BOOL paint(int width, int height)
 	for (int row = max(0,first); row < doc.count && row <= first+rows+(shift != 0); ++row) {
 		int y = tab_height()+pad + (row-first)*ch-shift;
 		int end = line_end(&doc, row);
-		if (row == caret_row)
+		if (row == error_row)
+			draw_quad(0, y, width, ch, RGB(78,39,46), 0);
+		else if (row == caret_row)
 			draw_quad(0, y, width, ch, RGB(28,33,42), 0);
 		if (mark < doc.bookmarks.count && doc.bookmarks.items[mark].row == row) {
 			int cy = y+(ch-12)/2;
@@ -484,6 +505,7 @@ static BOOL paint(int width, int height)
 			++mark;
 		}
 		UINT ink = row == caret_row ? RGB(118,216,232) : RGB(128,142,163);
+		if (row == error_row) ink = RGB(255,154,154);
 		int right = origin-2*pad;
 		for (int n = row+1; n; n /= 10) {
 			right -= cw;
@@ -617,11 +639,22 @@ static DWORD reload_document(void)
 	return 0;
 }
 
+static void update_missing(Document *d, DWORD error)
+{
+	if (error && error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return;
+	BOOL missing = error != ERROR_SUCCESS;
+	if (missing == d->missing) return;
+	d->missing = missing;
+	redraw();
+}
+
 static void check_document(void)
 {
-	if (!*path || doc.saved != doc.revision) return;
+	if (!*path) return;
 	FileVersion current;
-	if (!file_version(path, &current) && !same_version(&current, &disk_version))
+	DWORD error = file_version(path, &current);
+	update_missing(&doc,error);
+	if (!error && doc.saved == doc.revision && !same_version(&current, &disk_version))
 		reload_document(); // A writer may still have the file open. Retry on the next tick.
 }
 
@@ -643,6 +676,7 @@ static BOOL save_document(BOOL as)
 	}
 	FileVersion current;
 	DWORD error = file_version(name, &current);
+	if (same) update_missing(&doc,error);
 	if (error == ERROR_FILE_NOT_FOUND) {
 		if (same && MessageBoxW(window, L"The file was deleted on disk. Recreate it?",
 			L"tkeditor", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) return FALSE;
@@ -669,6 +703,7 @@ static BOOL save_document(BOOL as)
 		return FALSE;
 	}
 	if (!report(error)) return FALSE;
+	doc.missing = FALSE;
 	if (!same) {
 		restore_bookmarks(NULL,name);
 		bookmarks_changed = TRUE;
@@ -767,7 +802,7 @@ static void close_tab(int index)
 	}
 	Document blank = {0};
 	if (tab_count == 1 && !init_document(&blank,NULL,0)) { report(ERROR_OUTOFMEMORY); return; }
-	Document *closing = index == active_tab ? &doc : &tabs[index].buffer;
+	Document *closing = tab_document(index);
 	if (*tab_path(index) && closing->bookmarks.count) {
 		ClosedMarks *entry = malloc(sizeof(*entry));
 		if (!entry) { destroy_document(&blank); report(ERROR_OUTOFMEMORY); return; }
@@ -1507,12 +1542,20 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 	case WM_KILLFOCUS: hide_hints(); KillTimer(hwnd, 1); high = 0; redraw(); return 0;
 	case search_finished: if (worker) poll_search(); return 0;
 	case python_finished: finish_python(); return 0;
+	case settings_changed:
+		if (w == 1 || w == 2) settings[w-1].dirty = TRUE;
+		check_settings();
+		return 0;
 	case WM_TIMER:
 		if (w == 4) continue_find_count();
 		else if (w == 3) poll_search();
 		else if (w == 2) {
 			check_document();
-			check_settings();
+			for (int i = 0; i < tab_count; ++i) {
+				if (i == active_tab || !*tabs[i].name) continue;
+				DWORD attr = GetFileAttributesW(tabs[i].name);
+				update_missing(&tabs[i].buffer,attr == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS);
+			}
 			if (FAILED(gpu.frame_error)) redraw();
 		}
 		else if (w == 1) { blink = !blink; redraw(); }
@@ -1649,6 +1692,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 		user_file(bookmark_file,name);
 		if (*bookmark_file) load_bookmarks();
 	}
+	if (!start_settings_watch(window))
+		MessageBoxW(window,L"Could not start settings hot reload.",L"tkeditor",MB_ICONWARNING);
 	check_settings();
 	SetTimer(window, 2, 500, NULL);
 	if (*file) change_document(open_existing,file);
@@ -1663,6 +1708,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 		break;
 	}
 	int result = editor_loop();
+	stop_settings_watch();
 	shutdown_renderer();
 	// On exit an active exchange owns the pipes until process teardown.
 	if (!python_job.thread) close_python();

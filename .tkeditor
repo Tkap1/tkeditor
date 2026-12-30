@@ -39,3 +39,5 @@ add_blacklist_folder: ".mypy_cache";
 add_blacklist_folder: "external";
 
 add_blacklist_file: "\.tags";
+add_blacklist_file: "changelog\.txt";
+add_blacklist_file: ".+\.funcs";

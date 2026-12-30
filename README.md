@@ -186,7 +186,8 @@ For project overrides, put another **`.tkeditor` in the launch directory**. For 
 - Patterns match case-sensitively by default, individually on each line. Use `(?i)` for case-insensitive matching. The entire match receives the color. Bare `return` also matches inside `returning`. Use `\breturn\b` to restrict it to a word.
 - Later matches win where they overlap. Local rules apply last, even if their regex differs from the global one. `null` restores the editor's default text color for the matched characters. Omit a local rule to inherit global colors.
 - Only the directory supplied at launch provides project settings. Opening a nested file leaves that directory unchanged. With no directory argument only global rules apply. If both files have the same path the editor reads it once.
-- Save changes to disk to reload them. The editor checks both paths every 500 ms, including while unfocused. An invalid file keeps its last valid rules and shows an error in the title bar. Fix and save it to retry. Deleting or emptying a settings file removes that layer.
+- Save changes to reload settings, even while the editor is unfocused. A background thread uses `ReadDirectoryChangesW` to watch both settings directories. If a writer still holds the file open for writing, the editor keeps the previous settings and retries every 100 ms until it can read the file. If directory notifications are unavailable, it checks for changes and retries the watch once per second.
+- If a settings file is invalid, the editor keeps its last valid rules, highlights the first offending line in soft red in that file and shows a warning in the title bar. Fix and save the file to clear the highlight. Deleting or emptying a settings file removes that layer.
 - The renderer applies regexes to visible lines and stores colors only for visible text. For multiline comments it caches one byte of state per line and invalidates the cache from the edited line onward. ICU matching has time and stack limits, so overly expensive patterns may stop matching partway through a line. Coloring never changes the saved document.
 
 ### Snippets
@@ -274,7 +275,7 @@ Opening a file adds a tab or activates the existing tab for that full path. The 
 
 Scroll the mouse wheel over the tab strip to cycle through tabs. Navigation wraps at both ends.
 
-A dot marks unsaved changes. Clicking anywhere on a tab, including the dot, selects it. Closing the last tab leaves an empty buffer. Closing a modified tab lets you save, discard or cancel. Exiting checks every modified tab.
+A red tab means the file is missing from disk. Its contents stay in memory, and the tab returns to its normal color when the file is restored or saved. A dot independently marks unsaved edits. Clicking anywhere on a tab, including the dot, selects it. Closing the last tab leaves an empty buffer. Closing a modified tab lets you save, discard or cancel. Exiting checks every modified tab.
 
 **Switch Between Header and Source** checks extensions in this order. If neither file exists, the current tab stays active.
 
@@ -370,7 +371,9 @@ Use `\w+` to match a whole identifier. To list only the name in declarations lik
 
 The dialog starts in **Current file** mode, including unsaved edits and untitled buffers. Press **F2** or click the scope label to switch to **All files** in the launch directory and its subdirectories. The editor remembers the scope in `%LOCALAPPDATA%\tkeditor\preferences.ini` across launches. All files requires launching with a file or directory.
 
-An empty query lists all symbols in file and line order. Typing fuzzy-filters the matched text only, without rescanning the files. Use the arrow keys to preview a result, **Enter** to jump to the beginning of the symbol, and **Escape** to cancel.
+An empty query lists all symbols in file and line order. Typing filters the symbol text without rescanning files. As in Global Search, consecutive matches rank ahead of matches with gaps. Among consecutive matches, whole words rank above prefixes and suffixes, followed by matches inside a word. Underscores separate words, so `end` ranks `end_profiler_block` above `blend` and `render`.
+
+Use the arrow keys to preview a result, **Enter** to jump to the beginning of the symbol, and **Escape** to cancel.
 
 Go to Symbol remembers its query and selection for the current session independently of Global Search. Reopening selects the query text so typing replaces it. The editor restores the symbol by name, file, line and character offset. If it disappeared, the editor walks backward through the previous result order to find the nearest surviving symbol. If none remain, it selects the first result.
 
@@ -470,7 +473,7 @@ With unsaved edits, the editor keeps your buffer and checks again when you save.
 
 The main loop processes input, samples animation positions using elapsed time and draws whenever the view changes or motion is active. It waits for messages and the DXGI frame latency handle together so input can arrive while a frame is pending. The swap chain allows one queued frame. Animation frames use `Present(1, 0)` for display synchronization. Single updates such as typing without animation use `Present(0, 0)`. When idle the loop sleeps until a message arrives. Moving carets blend their edges for fractional pixel positions. Text stays aligned to whole pixels.
 
-The renderer clears each frame to an opaque background and preserves that opacity while blending glyphs. A failed resize, render target setup or vertex upload skips presentation. The editor retries on the next redraw or 500 ms settings tick. A new Direct3D failure code and client size go to the debugger through `OutputDebugStringW`. Persistent device loss may still require restarting the editor.
+The renderer clears each frame to an opaque background and preserves that opacity while blending glyphs. A failed resize, render target setup or vertex upload skips presentation. The editor retries on the next redraw or 500 ms document check. A new Direct3D failure code and client size go to the debugger through `OutputDebugStringW`. Persistent device loss may still require restarting the editor.
 
 The hidden-window tests compare 32 frames across caret blinks, check that only the caret changes, exercise repeated typing and deletion, and force a failed resize followed by recovery. The loop test checks continued animation and idle sleep using the real DXGI frame event, simulating a visible display when DXGI reports the hidden window as occluded. These tests cannot measure visible frame pacing or detect a compositor glitch after presentation.
 

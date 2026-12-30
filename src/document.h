@@ -51,7 +51,7 @@ typedef struct {
 	CommentStyle comments;
 	int scanned_lines, scan_capacity;
 	int anchor, cursor;
-	BOOL bom, crlf, cp1252;
+	BOOL bom, crlf, cp1252, missing;
 	Edit *undo, *redo;
 	Bookmarks bookmarks;
 	unsigned long long revision, saved, serial;

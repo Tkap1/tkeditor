@@ -1324,6 +1324,14 @@ static void symbol_tests(void)
 	assert(!symbols_all);
 	press_ctrl('O',TRUE);
 	assert(palette == symbol_palette && !results && scan.error);
+	int whole = match_score(L"func void end_profiler_block()",L"end",NULL);
+	int suffix = match_score(L"blend",L"end",NULL);
+	assert(whole > suffix && suffix > match_score(L"render",L"end",NULL));
+	assert(whole > match_score(L"enum e_blend_mode",L"end",NULL));
+	assert(whole > match_score(L"ending",L"end",NULL));
+	Highlight highlight = {0};
+	match_score(L"ending end()",L"end",&highlight);
+	assert(!highlight.letters[0] && highlight.letters[7]);
 	write_rules(0,L"add_symbol: \"\\bstruct\\s+\\w+\";\nadd_symbol: \"(?=struct)\";");
 	write_rules(1,L"add_symbol: \"enum \\w+\";\nadd_symbol: \"struct \\w+\";");
 	wait_for_search();
@@ -2147,7 +2155,7 @@ static void write_rules(int layer, const wchar_t *text)
 	assert(init_document(&source, text, (int)wcslen(text)));
 	assert(!save_file(&source, settings[layer].file));
 	destroy_document(&source);
-	SendMessageW(window, WM_TIMER, 2, 0);
+	check_settings();
 }
 
 static void scroll_settings(void)
@@ -2297,6 +2305,65 @@ static void syntax_colors(void)
 	puts("String and comment colors, clipping, cache invalidation and overrides passed");
 }
 
+static void wait_settings_message(WPARAM layer)
+{
+	ULONGLONG deadline = GetTickCount64()+3000;
+	for (;;) {
+		MSG msg;
+		assert(GetTickCount64() < deadline);
+		if (!PeekMessageW(&msg,window,settings_changed,settings_changed,PM_REMOVE)) {
+			Sleep(1);
+			continue;
+		}
+		DispatchMessageW(&msg);
+		if (msg.wParam == layer) return;
+	}
+}
+
+static void settings_watch_tests(const wchar_t *folder)
+{
+	wchar_t dir[MAX_PATH], temp[MAX_PATH];
+	swprintf_s(dir,MAX_PATH,L"%s\\watch-%lu",folder,GetCurrentProcessId());
+	assert(CreateDirectoryW(dir,NULL));
+	swprintf_s(settings[1].file,MAX_PATH,L"%s\\.tkeditor",dir);
+	assert(start_settings_watch(window));
+	Document source;
+	const wchar_t rule[] = L"indentation_display_size: 3;";
+	assert(init_document(&source,rule,_countof(rule)-1));
+	assert(!save_file(&source,settings[0].file));
+	wait_settings_message(1);
+	assert(tab_width == 3);
+
+	// A writer can keep the new file locked long after the create notification.
+	HANDLE file = CreateFileW(settings[1].file,GENERIC_WRITE,0,NULL,CREATE_NEW,0,NULL);
+	assert(file != INVALID_HANDLE_VALUE);
+	const char local[] = "indentation_display_size: 7;";
+	DWORD written;
+	assert(WriteFile(file,local,sizeof(local)-1,&written,NULL) && written == sizeof(local)-1);
+	wait_settings_message(2);
+	for (int i = 0; i < 3; ++i) {
+		wait_settings_message(0);
+		assert(tab_width == 3 && !settings[1].error_line);
+	}
+	CloseHandle(file);
+	wait_settings_message(0);
+	assert(tab_width == 7);
+	swprintf_s(temp,MAX_PATH,L"%s\\other",dir);
+	assert(MoveFileW(settings[1].file,temp));
+	while (tab_width == 7) wait_settings_message(2);
+	assert(tab_width == 3);
+	assert(MoveFileW(temp,settings[1].file));
+	wait_settings_message(2);
+	assert(tab_width == 7);
+	assert(DeleteFileW(settings[1].file));
+	wait_settings_message(2);
+	assert(tab_width == 3);
+	stop_settings_watch();
+	destroy_document(&source);
+	assert(RemoveDirectoryW(dir));
+	puts("Settings directory notifications, locked retries, renames and deletion passed");
+}
+
 static void color_settings(void)
 {
 	init_settings(L"");
@@ -2304,8 +2371,15 @@ static void color_settings(void)
 	init_settings(L"C:\\project");
 	assert(!wcscmp(settings[1].file,L"C:\\project\\.tkeditor"));
 	init_settings(L"");
-	assert(GetTempFileNameW(L"build", L"glb", 0, settings[0].file));
-	assert(GetTempFileNameW(L"build", L"loc", 0, settings[1].file));
+	wchar_t build_dir[MAX_PATH];
+	DWORD length = GetFullPathNameW(L"build",MAX_PATH,build_dir,NULL);
+	assert(length && length < MAX_PATH);
+	assert(GetTempFileNameW(build_dir, L"glb", 0, settings[0].file));
+	settings_watch_tests(build_dir);
+	assert(DeleteFileW(settings[0].file));
+	check_settings();
+	assert(GetTempFileNameW(build_dir, L"glb", 0, settings[0].file));
+	assert(GetTempFileNameW(build_dir, L"loc", 0, settings[1].file));
 	assert(DeleteFileW(settings[1].file));
 	assert(!ensure_global_settings());
 	Document generated = {0}, example = {0};
@@ -2358,7 +2432,7 @@ static void color_settings(void)
 	colors = highlight_line(&sample, 0, 0, 19);
 	assert(colors[0] == RGB(255,0,0) && colors[7] == RGB(0,0,255));
 	assert(DeleteFileW(settings[1].file));
-	SendMessageW(window, WM_TIMER, 2, 0);
+	check_settings();
 	assert(!settings[1].count && highlight_line(&sample, 0, 0, 19)[7] == RGB(255,0,0));
 	destroy_document(&sample);
 	assert(tab_width == 2);
@@ -2455,8 +2529,15 @@ static void settings_commands(void)
 	assert(!wcscmp(doc.text,L"x# global") && doc.saved != doc.revision);
 	assert(GetFileAttributesW(settings[1].file) == INVALID_FILE_ATTRIBUTES);
 	command(cmd_undo);
-	write_rules(1, L"# local");
+	write_rules(1, L"# local\nadd_blacklist_file: \"*+\\.funcs\";");
+	assert(settings[1].error_line == 2 && settings_error_row() == -1);
 	command(cmd_local_settings);
+	assert(settings_error_row() == 1 && paint(400,200));
+	command(cmd_all);
+	edit(L"# local",7,0);
+	press_ctrl('S',FALSE);
+	check_settings();
+	assert(!settings[1].error_line && settings_error_row() == -1);
 	assert(!wcscmp(doc.text,L"# local"));
 	assert(DeleteFileW(settings[0].file));
 	expected_message = L"Global settings not found.";
@@ -2585,11 +2666,31 @@ static void external_edits(void)
 	close_palette();
 	assert(DeleteFileW(name));
 	check_document();
-	assert(!wcscmp(doc.text,L"new new"));
+	assert(doc.missing && !tab_dirty(active_tab) && !wcscmp(doc.text,L"new new"));
 	expected_message = L"The file was deleted on disk. Recreate it?";
 	message_reply = IDNO;
 	assert(!save_document(FALSE) && !expected_message);
 	assert(GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES);
+	assert(doc.missing);
+	int index = active_tab;
+	command(cmd_new);
+	assert(!doc.missing && tab_document(index)->missing && paint(600,300));
+	assert(!save_file(&other,name));
+	SendMessageW(window,WM_TIMER,2,0);
+	assert(!tab_document(index)->missing);
+	command(cmd_close);
+	edit(L"X",1,0);
+	assert(DeleteFileW(name));
+	SendMessageW(window,WM_TIMER,2,0);
+	assert(doc.missing && tab_dirty(active_tab));
+	command(cmd_new);
+	assert(!doc.missing && tab_document(index)->missing && tab_dirty(index));
+	command(cmd_close);
+	expected_message = L"The file was deleted on disk. Recreate it?";
+	message_reply = IDYES;
+	press_ctrl('S',FALSE);
+	assert(!expected_message && !doc.missing && !tab_dirty(active_tab));
+	assert(DeleteFileW(name));
 	message_reply = IDOK;
 	command(cmd_close);
 	destroy_document(&other);
@@ -2995,7 +3096,7 @@ static void rendering(void)
 	frame_loop_tests();
 	font_size_tests();
 	assert(DeleteFileW(settings[0].file));
-	SendMessageW(window, WM_TIMER, 2, 0);
+	check_settings();
 	assert(!highlight_line(&doc, 0, 0, 1));
 	assert(tab_width == default_tab_width);
 	free(line_colors);
