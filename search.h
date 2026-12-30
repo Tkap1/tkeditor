@@ -699,19 +699,8 @@ static void poll_search(void)
 		worker = NULL;
 		if (scan.cancel) clear_search();
 		else if (scan.hint_lookup) {
-			if (hints_held && hint_document == document_id && hint_revision == doc.revision) {
-				free_hints(&hints);
-				hints = scan.hints;
-				scan.hints = (HintList){0};
-				int count = 0;
-				for (int i = 0; i < hints.count; ++i) {
-					if (!hints.items[i].label) continue;
-					hints.items[i].name = (CToken){0};
-					hints.items[count++] = hints.items[i];
-				}
-				hints.count = count;
-				if (count > 1) qsort(hints.items,count,sizeof(*hints.items),compare_hints);
-			}
+			if (hints_held && hint_document == document_id && hint_revision == doc.revision)
+				publish_hints(&scan.hints);
 			cancel_search();
 			redraw();
 			return;
@@ -768,6 +757,7 @@ static void poll_search(void)
 		else scan.error = L"Cannot start search";
 	}
 	if ((scan.definition || scan.hint_lookup) && !worker) {
+		free_hints(&hints);
 		hints_held = FALSE;
 		cancel_search();
 		report(ERROR_OUTOFMEMORY);
@@ -790,7 +780,8 @@ static void update_hints(void)
 	BOOL same = hint_document == document_id && hint_revision == doc.revision;
 	if (same && (hints_pending || (hints.first <= max(0,top) && hints.last >= min(doc.count-1,top+rows)))) return;
 	cancel_search();
-	free_hints(&hints);
+	if (hint_document != document_id) free_hints(&hints);
+	else if (!same) remap_hints();
 	hint_document = document_id;
 	hint_revision = doc.revision;
 	hints_pending = pending_search = TRUE;

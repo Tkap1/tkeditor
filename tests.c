@@ -128,18 +128,24 @@ static void file_io(void)
 	puts("File I/O passed");
 }
 
-static void press_key(int key, BOOL ctrl, BOOL shift)
+static void press_modified(int key, BOOL ctrl, BOOL shift, BOOL alt)
 {
 	BYTE original[256], keys[256] = {0};
 	assert(GetKeyboardState(original));
 	keys[VK_CONTROL] = ctrl ? 128 : 0;
 	keys[VK_SHIFT] = shift ? 128 : 0;
+	keys[VK_MENU] = alt ? 128 : 0;
 	assert(SetKeyboardState(keys));
-	MSG msg = {.hwnd=window,.message=WM_KEYDOWN,.wParam=key,
+	MSG msg = {.hwnd=window,.message=alt ? WM_SYSKEYDOWN : WM_KEYDOWN,.wParam=key,
 		.lParam=MAKELPARAM(1,MapVirtualKeyW(key,MAPVK_VK_TO_VSC))};
 	dispatch_editor_message(&msg);
 	while (PeekMessageW(&msg,window,WM_CHAR,WM_CHAR,PM_REMOVE)) DispatchMessageW(&msg);
 	assert(SetKeyboardState(original));
+}
+
+static void press_key(int key, BOOL ctrl, BOOL shift)
+{
+	press_modified(key,ctrl,shift,FALSE);
 }
 
 static void press_ctrl(int key, BOOL shift)
@@ -591,6 +597,49 @@ static void occurrence_cursors(void)
 	assert(!wcscmp(doc.text,L"xxx"));
 	command(cmd_all);
 	puts("Add and skip occurrences, wraparound and primary cursor history passed");
+}
+
+static void duplicate_lines(void)
+{
+	BOOL crlf = doc.crlf;
+	doc.crlf = TRUE;
+	command(cmd_all);
+	edit(L"\tab\r\n\r\nlast",11,0);
+	move_caret(&doc,2,FALSE);
+	press_modified(VK_UP,FALSE,TRUE,TRUE);
+	assert(!wcscmp(doc.text,L"\tab\r\n\tab\r\n\r\nlast") && doc.cursor == 2);
+	command(cmd_undo);
+	move_caret(&doc,doc.length-1,FALSE);
+	press_modified(VK_DOWN,FALSE,TRUE,TRUE);
+	assert(!wcscmp(doc.text,L"\tab\r\n\r\nlast\r\nlast") && doc.cursor == doc.length-1);
+	command(cmd_undo);
+	command(cmd_all);
+	command(cmd_line_cursors);
+	press_modified(VK_DOWN,FALSE,TRUE,TRUE);
+	assert(!wcscmp(doc.text,L"\tab\r\n\tab\r\n\r\n\r\nlast\r\nlast"));
+	assert(caret_count == 3 && primary_index == 2);
+	for (int i = 0; i < 3; ++i) assert(carets[i].pos == line_end(&doc,2*i+1));
+	command(cmd_undo);
+	assert(caret_count == 3 && doc.count == 3);
+	press_modified(VK_UP,FALSE,TRUE,TRUE);
+	for (int i = 0; i < 3; ++i) assert(carets[i].pos == line_end(&doc,2*i));
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	doc.crlf = FALSE;
+	command(cmd_all);
+	edit(L"ab ab\nend",9,0);
+	doc.anchor = 0;
+	doc.cursor = 2;
+	press_ctrl('D',FALSE);
+	press_modified(VK_DOWN,FALSE,TRUE,TRUE);
+	assert(!wcscmp(doc.text,L"ab ab\nab ab\nend") && caret_count == 2);
+	assert(carets[0].pos == 8 && carets[1].pos == 11);
+	command(cmd_undo);
+	assert(caret_count == 2 && carets[0].anchor == 0 && carets[1].anchor == 3);
+	command(cmd_redo);
+	assert(caret_count == 2 && carets[0].pos == 8 && carets[1].pos == 11);
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	doc.crlf = crlf;
+	puts("Duplicate line above and below, shared lines and multi-cursor history passed");
 }
 
 static void multiple_cursors(void)
@@ -1316,9 +1365,29 @@ static void hint_tests(void)
 	SendMessageW(window,WM_CHAR,'Z',0);
 	assert(doc.cursor == argument+1 && !wcsncmp(doc.text+argument,L"ZLINEAR",7));
 	assert(paint(1400,300));
+	assert(hints.count == 6 && hints.items[0].row == 4);
+	assert(hints.items[0].pos == doc.lines[4]+2+(int)wcslen(L"fbo_add_color"));
 	wait_for_search();
 	assert(hints.count == 10 && hints.items[2].pos == argument);
 	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
+	command(cmd_undo);
+	assert(!wcscmp(usage,doc.text));
+	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	wait_for_search();
+	for (int i = 0; i < 2; ++i) {
+		press_modified(i ? VK_UP : VK_DOWN,FALSE,TRUE,TRUE);
+		assert(hints_held && paint(1400,300));
+		// Check the very first frame, before the background lookup is collected.
+		assert(hints.count == 14+4*i);
+		assert(hints.items[4].pos == doc.lines[4]+hints.items[0].pos-doc.lines[3]);
+		assert(!wcscmp(hints.items[4].label,labels[0]));
+		wait_for_search();
+		assert(hints.count == 14+4*i && hint_revision == doc.revision);
+		assert(!wcscmp(hints.items[4].label,labels[0]));
+	}
+	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
+	assert(!hints_held && !hints.count);
+	command(cmd_undo);
 	command(cmd_undo);
 	assert(!wcscmp(usage,doc.text));
 	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
@@ -2153,16 +2222,39 @@ static void frame_loop_tests(void)
 	puts("Cursor trail, frame-driven animation and idle wait passed");
 }
 
+static LRESULT CALLBACK test_window_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
+{
+	assert(msg != WM_ENTERMENULOOP);
+	return process(hwnd,msg,w,l);
+}
+
+static void system_menu_tests(void)
+{
+	press_palette(TRUE);
+	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
+	press_key(VK_DOWN,FALSE,FALSE);
+	assert(palette == action_palette && selected == 1);
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	SendMessageW(window,WM_SYSCHAR,VK_SPACE,1L<<29);
+	SendMessageW(window,WM_SYSCOMMAND,SC_KEYMENU,VK_SPACE);
+	SendMessageW(window,WM_SYSCOMMAND,SC_MOUSEMENU|HTSYSMENU,0);
+	SendMessageW(window,WM_NCLBUTTONDOWN,HTSYSMENU,0);
+	SendMessageW(window,WM_CONTEXTMENU,(WPARAM)window,0);
+	puts("System menu suppression and Alt release passed");
+}
+
 static void rendering(void)
 {
 	assert(init_document(&doc, NULL, 0));
-	WNDCLASSW cls = {.lpfnWndProc = process, .hInstance = GetModuleHandleW(NULL),
+	WNDCLASSW cls = {.lpfnWndProc = test_window_proc, .hInstance = GetModuleHandleW(NULL),
 		.lpszClassName = L"tkeditorTest"};
 	assert(RegisterClassW(&cls));
 	window = CreateWindowW(cls.lpszClassName, L"Test", WS_OVERLAPPEDWINDOW,
 		0, 0, 500, 300, NULL, NULL, cls.hInstance, NULL);
 	assert(window && init_renderer(window));
 	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,200));
+	system_menu_tests();
 	SendMessageW(window, WM_CHAR, 'M', 0);
 	SendMessageW(window, WM_CHAR, '\r', 0);
 	assert(!wcscmp(doc.text, L"M\r\n"));
@@ -2353,6 +2445,7 @@ static void rendering(void)
 	line_deletion();
 	find_tests();
 	occurrence_cursors();
+	duplicate_lines();
 	multiple_cursors();
 	snippet_tests();
 	settings_commands();

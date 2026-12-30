@@ -26,6 +26,8 @@ static const struct {
 	{cmd_undo, L"Undo", L"Ctrl+Z"},
 	{cmd_redo, L"Redo", L"Ctrl+Y"},
 	{cmd_delete_line, L"Delete Line", L"Ctrl+X"},
+	{cmd_duplicate_up, L"Duplicate Line Above", L"Alt+Shift+Up"},
+	{cmd_duplicate_down, L"Duplicate Line Below", L"Alt+Shift+Down"},
 	{cmd_line_cursors, L"Add Cursors to Line Ends", L"Ctrl+Shift+L"},
 	{cmd_next_match, L"Add Next Occurrence", L"Ctrl+D"},
 	{cmd_skip_match, L"Skip Current Occurrence", L"Ctrl+K"},

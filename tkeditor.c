@@ -22,7 +22,8 @@ enum { pad = 10, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
 	cmd_undo, cmd_redo, cmd_cut, cmd_copy, cmd_paste, cmd_all, cmd_exit, cmd_line, cmd_snippet,
 	cmd_delete_line, cmd_search, cmd_line_cursors, cmd_next_match, cmd_skip_match,
 	cmd_find, cmd_find_next, cmd_find_previous, cmd_global_settings, cmd_local_settings, cmd_symbols, cmd_python,
-	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark, cmd_definition };
+	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark, cmd_definition,
+	cmd_duplicate_up, cmd_duplicate_down };
 
 static BOOL report(DWORD error);
 static void command(int id);
@@ -927,7 +928,24 @@ static void select_occurrence(BOOL skip)
 	reveal();
 }
 
-enum { delete_word_left = -2, delete_word_right = 2, delete_line, newline };
+enum { delete_word_left = -2, delete_word_right = 2, delete_line, newline, duplicate_up, duplicate_down };
+
+static BOOL duplicate_change(Change *c, int pos, BOOL up, const Change *prev)
+{
+	int row = row_of(&doc,pos), start = doc.lines[row], end = line_end(&doc,row);
+	int length = end-start, eol = doc.crlf ? 2 : 1;
+	c->a = c->b = up ? start : end;
+	c->trailing = end-pos+(up ? eol : 0);
+	// Cursors sharing a line need distinct destinations but only one insertion.
+	if (prev && prev->a == c->a) return TRUE;
+	wchar_t *text = malloc((length+eol)*sizeof(*text));
+	if (!text) return FALSE;
+	wmemcpy(text+(up ? 0 : eol),doc.text+start,length);
+	wmemcpy(text+(up ? length : 0),doc.crlf ? L"\r\n" : L"\n",eol);
+	c->text = text;
+	c->length = length+eol;
+	return TRUE;
+}
 
 static BOOL newline_change(Change *c)
 {
@@ -968,6 +986,7 @@ static void edit(const wchar_t *s, int n, int operation)
 {
 	Document *d = active_document();
 	BOOL multi = d == &doc && caret_count;
+	BOOL duplicate = operation == duplicate_up || operation == duplicate_down;
 	int total = multi ? caret_count : 1;
 	if (d == &query && n) {
 		int limit = MAX_PATH-1-(d->length-abs(d->cursor-d->anchor));
@@ -987,11 +1006,16 @@ static void edit(const wchar_t *s, int n, int operation)
 		int anchor = multi ? carets[i].anchor : d->anchor;
 		int pos = multi ? carets[i].pos : d->cursor;
 		Change c = {min(anchor,pos),max(anchor,pos),s,n,0};
-		if (operation == newline) {
+		if (duplicate) {
+			if (!duplicate_change(&c,pos,operation == duplicate_up,count ? changes+count-1 : NULL)) {
+				ok = FALSE;
+				break;
+			}
+		} else if (operation == newline) {
 			if (!newline_change(&c)) { ok = FALSE; break; }
 		} else if (operation) through_end = deletion_range(d,&c,operation);
 		if (c.length || c.a != c.b) changed = TRUE;
-		while (count && !c.length && c.a <= changes[count-1].b) {
+		while (!duplicate && count && !c.length && c.a <= changes[count-1].b) {
 			Change prev = changes[--count];
 			if (count < primary) --primary;
 			c.a = min(prev.a,c.a);
@@ -1018,7 +1042,7 @@ static void edit(const wchar_t *s, int n, int operation)
 			}
 		}
 	}
-	if (operation == newline)
+	if (operation == newline || duplicate)
 		for (int i = 0; i < count; ++i) free((void *)changes[i].text);
 	if (multi) free(changes);
 	if (!ok) {
@@ -1166,6 +1190,11 @@ static void command(int id)
 	case cmd_close: close_tab(active_tab); break;
 	case cmd_save: case cmd_as: save_document(id == cmd_as); break;
 	case cmd_line_cursors: line_cursors(); break;
+	case cmd_duplicate_up: case cmd_duplicate_down:
+		if (d != &doc) return;
+		end_snippet();
+		edit(NULL,0,id == cmd_duplicate_up ? duplicate_up : duplicate_down);
+		break;
 	case cmd_next_match: case cmd_skip_match: select_occurrence(id == cmd_skip_match); break;
 	case cmd_delete_line:
 		end_snippet();
@@ -1278,17 +1307,31 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 	static wchar_t high;
 	static int wheel;
 	switch (msg) {
+	case WM_SYSCOMMAND:
+		// Block menu activation regardless of which key or mouse gesture requested it.
+		if ((w & 0xfff0) == SC_KEYMENU || (w & 0xfff0) == SC_MOUSEMENU) return 0;
+		break;
+	case WM_NCLBUTTONDOWN:
+		if (w == HTSYSMENU) return 0;
+		break;
+	case WM_CONTEXTMENU:
+		return 0;
 	case WM_SYSKEYDOWN:
+		if ((w == VK_UP || w == VK_DOWN) && !palette && GetKeyState(VK_MENU) < 0 &&
+			GetKeyState(VK_SHIFT) < 0 && GetKeyState(VK_CONTROL) >= 0) {
+			command(w == VK_UP ? cmd_duplicate_up : cmd_duplicate_down);
+			return 0;
+		}
 		if (w == VK_MENU && !(l & (1L<<30)) && GetKeyState(VK_CONTROL) >= 0 &&
 			!palette && !*definition.name && (!*path || c_source(path))) {
 			hints_held = TRUE;
 			hints.last = -1;
 			update_hints();
-			return 0;
 		}
+		if (w == VK_MENU) return 0;
 		break;
 	case WM_SYSKEYUP: case WM_KEYUP:
-		if (w == VK_MENU && hints_held) { hide_hints(); return 0; }
+		if (w == VK_MENU) { hide_hints(); return 0; }
 		break;
 	case WM_KEYDOWN:
 		if (!palette && (w == VK_PRIOR || w == VK_NEXT) && GetKeyState(VK_CONTROL) < 0 &&

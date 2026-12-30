@@ -2,7 +2,10 @@
 #include "definitions.h"
 
 typedef struct {
-	CToken name; // Points into the worker's snapshot until lookup completes.
+	union {
+		CToken name; // Points into the worker's snapshot until lookup completes.
+		struct { unsigned long long fingerprint; int offset; } line;
+	};
 	int argument, count, pos, row, column;
 	long long priority;
 	int width;
@@ -81,19 +84,27 @@ static int arguments(const Document *d, int *pos, CToken *args, BOOL parameters,
 	}
 }
 
+static BOOL append_hint(HintList *list, ArgumentHint hint)
+{
+	if (list->count == list->capacity) {
+		int cap = max(32,list->capacity*2);
+		ArgumentHint *items = realloc(list->items,cap*sizeof(*items));
+		if (!items) return FALSE;
+		list->items = items;
+		list->capacity = cap;
+	}
+	list->items[list->count++] = hint;
+	return TRUE;
+}
+
 static BOOL add_arguments(HintList *list, const Document *d, CToken name, CToken *args, int count, BOOL trailing)
 {
 	for (int i = 0; i <= count; ++i) {
 		int pos = (int)(args[i].s-d->text), row = row_of(d,pos);
 		if (row < list->first || row > list->last) continue;
-		if (list->count == list->capacity) {
-			int cap = max(32,list->capacity*2);
-			ArgumentHint *items = realloc(list->items,cap*sizeof(*items));
-			if (!items) return FALSE;
-			list->items = items;
-			list->capacity = cap;
-		}
-		list->items[list->count++] = (ArgumentHint){name,i,count,pos,row,column_of(d,pos),LLONG_MAX,0,NULL,trailing};
+		ArgumentHint hint = {.name=name, .argument=i, .count=count,
+			.pos=pos, .row=row, .column=column_of(d,pos), .priority=LLONG_MAX, .trailing_comma=trailing};
+		if (!append_hint(list,hint)) return FALSE;
 	}
 	return TRUE;
 }
@@ -190,6 +201,56 @@ static void scan_functions(HintList *list, const Document *d, BOOL calls, int pr
 static int compare_hints(const void *a, const void *b)
 {
 	return ((const ArgumentHint*)a)->pos-((const ArgumentHint*)b)->pos;
+}
+
+static unsigned long long line_fingerprint(const Document *d, int row);
+
+static void publish_hints(HintList *result)
+{
+	free_hints(&hints);
+	hints = *result;
+	*result = (HintList){0};
+	int count = 0;
+	for (int i = 0; i < hints.count; ++i)
+		if (hints.items[i].label) hints.items[count++] = hints.items[i];
+	hints.count = count;
+	if (count > 1) qsort(hints.items,count,sizeof(*hints.items),compare_hints);
+	unsigned long long hash = 0;
+	for (int i = 0; i < count; ++i) {
+		ArgumentHint *h = hints.items+i;
+		if (!i || h->row != h[-1].row) hash = line_fingerprint(&doc,h->row);
+		h->line.fingerprint = hash;
+		h->line.offset = h->pos-doc.lines[h->row];
+	}
+}
+
+// Keep labels on unchanged, moved and copied lines until the worker resolves
+// the new revision. Never draw using positions from the previous revision.
+static void remap_hints(void)
+{
+	if (!hints.count) return;
+	HintList next = {.first=max(0,top-rows), .last=min(doc.count-1,top+2*rows)};
+	for (int row = next.first; row <= next.last; ++row) {
+		unsigned long long hash = line_fingerprint(&doc,row);
+		int best = -1;
+		for (int i = 0; i < hints.count; ++i) {
+			ArgumentHint *h = hints.items+i;
+			if (h->line.fingerprint != hash) continue;
+			if (best < 0 || abs(h->row-row) < abs(hints.items[best].row-row)) best = i;
+			if (h->row >= row) break;
+		}
+		if (best < 0) continue;
+		for (int i = best; i < hints.count && hints.items[i].row == hints.items[best].row; ++i) {
+			ArgumentHint h = hints.items[i];
+			h.row = row;
+			h.pos = doc.lines[row]+h.line.offset;
+			if (h.pos > line_end(&doc,row)) continue;
+			h.label = _wcsdup(h.label);
+			if (h.label && !append_hint(&next,h)) free(h.label);
+		}
+	}
+	free_hints(&hints);
+	hints = next;
 }
 
 static int hint_index(int pos)

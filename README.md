@@ -265,7 +265,7 @@ Hold **Alt** to show muted teal parameter labels before arguments in visible C/C
 fbo_add_color(s_fbo* fbo: &fbo, u32 internal_format: GL_RGBA16F, u32 filtering: GL_LINEAR, b8 wrap: false);
 ```
 
-Labels are visual only. Clicking a label places the caret at the start of its argument. Selections, edits, clipboard contents and saved files use the original text.
+Labels are visual only. Clicking a label places the caret at the start of its argument. Selections, edits, clipboard contents and saved files use the original text. While the background lookup refreshes, unchanged and duplicated lines keep their labels. Edited lines get fresh labels when the lookup finishes.
 
 An empty call such as `fbo_add_color()` shows the full parameter list. As you type, supplied arguments keep their labels and the remaining parameters appear after the caret when it is at the end of the argument list. You can also hold Alt right after typing `(` or a comma. Until you type the closing parenthesis, the scanner uses the opening line.
 
@@ -309,6 +309,8 @@ The skipped count includes inaccessible paths, unsupported files such as binary 
 
 ## Editing controls
 
+The main window suppresses the Windows system menu, including Alt followed by Down, Alt+Space, clicks on the title-bar icon and title-bar right-clicks. Alt+F4 and the standard window buttons still work.
+
 Ctrl shortcuts run without inserting control characters. Ctrl+I and Ctrl+M no longer act as Tab or Enter in the document, snippet fields or dialogs. Ctrl+Alt remains available for AltGr text input.
 
 The left gutter shows line numbers starting at 1, including blank lines. It highlights the caret's line, stays fixed during horizontal scrolling and widens as the document grows.
@@ -323,6 +325,7 @@ The left gutter shows line numbers starting at 1, including blank lines. It high
 | Move the active selection to the next occurrence | Ctrl+K |
 | Add cursors to selected line ends | Ctrl+Shift+L |
 | Delete the current line or selected lines without changing the clipboard | Ctrl+X |
+| Duplicate each cursor's line above or below | Alt+Shift+Up / Alt+Shift+Down |
 | Cut selection / copy / paste | F1 → Cut / Ctrl+C / Ctrl+V |
 | Move the caret | Arrows, Home, End, Page Up, Page Down |
 | Toggle between the first non-whitespace character and the line start | Home |
@@ -350,6 +353,8 @@ Typing, pasting, deleting, navigating and Shift selection apply at every cursor.
 Enter copies the current line's leading tabs and spaces exactly, including mixed indentation. Splitting inside the indentation copies only the whitespace before the caret. Undo removes the newline and its automatic indentation together.
 
 Press Enter between adjacent braces in `{}` to expand the block. The caret lands on a new line indented one extra tab. The closing brace moves to its own line at the original indentation. Undo and redo treat the expansion as one edit.
+
+Alt+Shift+Up and Alt+Shift+Down copy the line at each caret above or below the original. Each caret moves to the copy at the same column, clearing its selection. Multiple carets on one line share a single copy. Function hints stay active until you release Alt. One undo restores all original carets and selections. F1 also offers **Duplicate Line Above** and **Duplicate Line Below**.
 
 Ctrl+X deletes every line touched by the selection, including partially selected lines. If the selection ends at the start of a line, that line stays. With no selection, Ctrl+X deletes the caret's line. F1 → Delete Line runs the same command. One undo restores all deleted lines and the original selection. In single-line palette fields, Ctrl+X still cuts the selection.
 
