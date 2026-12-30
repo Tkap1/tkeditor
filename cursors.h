@@ -69,7 +69,7 @@ static int next_occurrence(int a, int b, int *insertion)
 	return -1;
 }
 
-static BOOL add_occurrence(Caret match, int gap, BOOL skip)
+static BOOL insert_caret(Caret match, int gap, BOOL skip)
 {
 	int count = max(1,caret_count);
 	if (!skip) {
@@ -89,6 +89,24 @@ static BOOL add_occurrence(Caret match, int gap, BOOL skip)
 	primary_index = gap;
 	sync_primary();
 	return TRUE;
+}
+
+static void add_vertical_caret(int step)
+{
+	Caret edge = {doc.anchor,doc.cursor,goal};
+	if (caret_count) edge = carets[step < 0 ? 0 : caret_count-1];
+	int outer = step < 0 ? min(edge.anchor,edge.pos) : max(edge.anchor,edge.pos);
+	int row = row_of(&doc,outer)+step;
+	if (row < 0 || row >= doc.count) return;
+	int column = edge.goal < 0 ? column_of(&doc,edge.pos) : edge.goal;
+	int pos = position_at(&doc,row,column);
+	int gap = step < 0 ? 0 : max(1,caret_count);
+	if (!insert_caret((Caret){pos,pos,column},gap,FALSE)) {
+		report(ERROR_OUTOFMEMORY);
+		return;
+	}
+	end_snippet();
+	reveal();
 }
 
 static int compare_carets(const void *x, const void *y)

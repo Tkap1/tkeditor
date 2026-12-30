@@ -324,6 +324,7 @@ The left gutter shows line numbers starting at 1, including blank lines. It high
 | Add the next occurrence of the selection | Ctrl+D |
 | Move the active selection to the next occurrence | Ctrl+K |
 | Add cursors to selected line ends | Ctrl+Shift+L |
+| Add a cursor above or below | Ctrl+Alt+Up / Ctrl+Alt+Down |
 | Delete the current line or selected lines without changing the clipboard | Ctrl+X |
 | Move the current or selected lines up or down | Alt+Up / Alt+Down |
 | Duplicate the current or selected lines above or below | Alt+Shift+Up / Alt+Shift+Down |
@@ -346,6 +347,8 @@ The left gutter shows line numbers starting at 1, including blank lines. It high
 | Scroll vertically | Mouse wheel |
 
 Select some text and press **Ctrl+D** to add the next matching occurrence to your selection. With a single cursor and no selection, the first press selects the word at the cursor. **Ctrl+K** moves only the active selection to the next match. For example, with occurrences 1 and 2 selected, Ctrl+K leaves 1 and 3 selected. Both shortcuts match literal text with the same capitalization, wrap at the end of the document and skip existing selections. If no unused match remains, the selection stays unchanged. F1 lists these commands as **Add Next Occurrence** and **Skip Current Occurrence**.
+
+**Ctrl+Alt+Up** adds a cursor above the topmost cursor. **Ctrl+Alt+Down** adds one below the bottommost cursor. Each new cursor becomes active. Short lines use the nearest available position and keep the preferred visual column for the next press. At the file boundary, the shortcut does nothing. F1 lists **Add Cursor Above** and **Add Cursor Below**.
 
 Press **Ctrl+Shift+L** or choose **Add Cursors to Line Ends** from F1 to place a cursor at the end of each selected line, including blank and partially selected lines. A selection ending at column 1 leaves that final line out. With no selection, the cursor moves to the current line's end.
 

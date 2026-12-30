@@ -23,7 +23,7 @@ enum { pad = 10, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
 	cmd_delete_line, cmd_search, cmd_line_cursors, cmd_next_match, cmd_skip_match,
 	cmd_find, cmd_find_next, cmd_find_previous, cmd_global_settings, cmd_local_settings, cmd_symbols, cmd_python,
 	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark, cmd_definition,
-	cmd_duplicate_up, cmd_duplicate_down, cmd_move_up, cmd_move_down };
+	cmd_duplicate_up, cmd_duplicate_down, cmd_move_up, cmd_move_down, cmd_cursor_above, cmd_cursor_below };
 
 static BOOL report(DWORD error);
 static void command(int id);
@@ -920,7 +920,7 @@ static void select_occurrence(BOOL skip)
 		doc.anchor = match.anchor;
 		doc.cursor = match.pos;
 		goal = -1;
-	} else if (!add_occurrence(match,gap,skip)) {
+	} else if (!insert_caret(match,gap,skip)) {
 		report(ERROR_OUTOFMEMORY);
 		return;
 	}
@@ -1167,6 +1167,9 @@ static void command(int id)
 	case cmd_close: close_tab(active_tab); break;
 	case cmd_save: case cmd_as: save_document(id == cmd_as); break;
 	case cmd_line_cursors: line_cursors(); break;
+	case cmd_cursor_above: case cmd_cursor_below:
+		if (d == &doc) add_vertical_caret(id == cmd_cursor_above ? -1 : 1);
+		break;
 	case cmd_move_up: case cmd_move_down: case cmd_duplicate_up: case cmd_duplicate_down:
 		if (d == &doc) edit_lines(id == cmd_move_up || id == cmd_duplicate_up ? -1 : 1,
 			id == cmd_duplicate_up || id == cmd_duplicate_down);
@@ -1282,6 +1285,12 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 {
 	static wchar_t high;
 	static int wheel;
+	// Ctrl+Alt can arrive as either a regular or a system key.
+	if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && (w == VK_UP || w == VK_DOWN) &&
+		!palette && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) < 0 && GetKeyState(VK_SHIFT) >= 0) {
+		command(w == VK_UP ? cmd_cursor_above : cmd_cursor_below);
+		return 0;
+	}
 	switch (msg) {
 	case WM_SYSCOMMAND:
 		// Block menu activation regardless of which key or mouse gesture requested it.

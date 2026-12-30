@@ -136,7 +136,7 @@ static void press_modified(int key, BOOL ctrl, BOOL shift, BOOL alt)
 	keys[VK_SHIFT] = shift ? 128 : 0;
 	keys[VK_MENU] = alt ? 128 : 0;
 	assert(SetKeyboardState(keys));
-	MSG msg = {.hwnd=window,.message=alt ? WM_SYSKEYDOWN : WM_KEYDOWN,.wParam=key,
+	MSG msg = {.hwnd=window,.message=alt && !ctrl ? WM_SYSKEYDOWN : WM_KEYDOWN,.wParam=key,
 		.lParam=MAKELPARAM(1,MapVirtualKeyW(key,MAPVK_VK_TO_VSC))};
 	dispatch_editor_message(&msg);
 	while (PeekMessageW(&msg,window,WM_CHAR,WM_CHAR,PM_REMOVE)) DispatchMessageW(&msg);
@@ -752,6 +752,41 @@ static void duplicate_lines(void)
 	press_key(VK_ESCAPE,FALSE,FALSE);
 	doc.crlf = crlf;
 	puts("Duplicate line above and below, shared lines and multi-cursor history passed");
+}
+
+static void vertical_cursor_tests(void)
+{
+	int width = tab_width;
+	tab_width = 4;
+	const wchar_t sample[] = L"abcdef\r\nx\n\tab\n\n123456";
+	command(cmd_all);
+	edit(sample,_countof(sample)-1,0);
+	move_caret(&doc,doc.lines[2]+2,FALSE);
+	goal = -1;
+	Edit *before = doc.undo;
+	press_modified(VK_DOWN,TRUE,FALSE,TRUE);
+	assert(caret_count == 2 && doc.cursor == doc.lines[3] && goal == 5);
+	press_modified(VK_DOWN,TRUE,FALSE,TRUE);
+	assert(caret_count == 3 && doc.cursor == doc.lines[4]+5 && primary_index == 2);
+	press_modified(VK_DOWN,TRUE,FALSE,TRUE);
+	assert(caret_count == 3 && primary_index == 2);
+	press_modified(VK_UP,TRUE,FALSE,TRUE);
+	assert(caret_count == 4 && doc.cursor == line_end(&doc,1) && goal == 5);
+	press_modified(VK_UP,TRUE,FALSE,TRUE);
+	press_modified(VK_UP,TRUE,FALSE,TRUE);
+	assert(caret_count == 5 && !primary_index && doc.cursor == 5 && doc.undo == before);
+	SendMessageW(window,WM_CHAR,'!',0);
+	assert(!wcscmp(doc.text,L"abcde!f\r\nx!\n\ta!b\n!\n12345!6"));
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,sample) && caret_count == 5 && !primary_index);
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	assert(!caret_count && doc.cursor == 5);
+	press_palette(TRUE);
+	type_query(L"add cursor below\r");
+	assert(!palette && caret_count == 2 && doc.cursor == line_end(&doc,1));
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	tab_width = width;
+	puts("Vertical cursor addition, preferred columns, boundaries and undo passed");
 }
 
 static void multiple_cursors(void)
@@ -2570,6 +2605,7 @@ static void rendering(void)
 	line_move_tests();
 	selected_line_tests();
 	duplicate_lines();
+	vertical_cursor_tests();
 	multiple_cursors();
 	snippet_tests();
 	settings_commands();

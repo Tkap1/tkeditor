@@ -31,6 +31,8 @@ static const struct {
 	{cmd_duplicate_up, L"Duplicate Line Above", L"Alt+Shift+Up"},
 	{cmd_duplicate_down, L"Duplicate Line Below", L"Alt+Shift+Down"},
 	{cmd_line_cursors, L"Add Cursors to Line Ends", L"Ctrl+Shift+L"},
+	{cmd_cursor_above, L"Add Cursor Above", L"Ctrl+Alt+Up"},
+	{cmd_cursor_below, L"Add Cursor Below", L"Ctrl+Alt+Down"},
 	{cmd_next_match, L"Add Next Occurrence", L"Ctrl+D"},
 	{cmd_skip_match, L"Skip Current Occurrence", L"Ctrl+K"},
 	{cmd_cut, L"Cut", L""},
