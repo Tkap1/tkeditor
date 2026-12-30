@@ -249,6 +249,14 @@ Click an option or use its shortcut. All three are off by default.
 
 **Up** and **Down** cycle through submitted queries. Reopening Find selects the last query for easy replacement. The query and history stay in memory for this session only. The three options persist in `%LOCALAPPDATA%\tkeditor\preferences.ini`. F3 uses the last submitted options until Enter starts another search.
 
+### Cursor history
+
+**Alt+Left** goes back and **Alt+Right** goes forward through the primary cursor's positions across files. F1 lists **Go Back** and **Go Forward**. History lasts for the current session and is independent of text undo and redo.
+
+Each change of line or file adds one stop, including clicks, tab switches, edits, and jumps from Find, Global Search, Go to Symbol and Go to Definition. Moving within a line updates that stop's column. After going back, moving to another line or file replaces the forward history. Moving horizontally keeps it.
+
+Navigation restores a single caret, reopening closed files when possible. It skips missing files and closed untitled tabs. Positions use saved line numbers and character offsets, clamped to the current text if it has become shorter.
+
 ### Go to Definition
 
 Press **Ctrl+U** or choose **Go to Definition** from F1. The identifier at the caret takes priority, including when the caret is immediately after its last character. If there is no identifier there, the editor checks the mouse pointer. Names are case-sensitive and include underscores.
@@ -336,6 +344,7 @@ The left gutter shows line numbers starting at 1, including blank lines. It high
 | Go to the start or end of the document | Ctrl+Home / Ctrl+End |
 | Go to a line by number | Ctrl+G |
 | Go to C/C++ definition | Ctrl+U |
+| Go back / forward through cursor positions | Alt+Left / Alt+Right |
 | Show C/C++ function argument hints | Hold Alt |
 | Toggle line bookmark | Ctrl+Shift+X |
 | Next bookmark across files | Ctrl+Shift+C |
@@ -399,6 +408,7 @@ Use one tab per indentation level in C sources, headers, shaders and the build s
 - `cursors.h` creates and merges ordered cursor ranges. Multi-cursor edits and linked snippets share the batch replacement code in `document.h`. Undo stores the full span between the first and last edit, so edits across many lines can use more memory.
 - `palette.h` defines the action list, ranking, result navigation and Direct3D overlay. The active input field uses a separate `Document` with the shared editing handlers in `tkeditor.c`. Only visible results need match highlights.
 - `find.h` handles current-document matching, navigation, session history and persistent Find options.
+- `navigation.h` tracks cursor positions across tabs and reopens closed files by path.
 - `hints.h` matches calls to function signatures and maps positions between the original text and the displayed labels.
 - `search.h` distributes files across background threads, caches decoded text and merges per-file matches by score. Equal scores retain path, line and character order. It also manages previews and jump destinations.
 - `document.h` stores contiguous UTF-16 text and line start offsets. Binary search maps offsets to rows. Edits move the suffix and update affected offsets. This favors simple reads and fast appends. Edits near the start of large files and navigation along very long lines can be slow. Undo stores changed text and selection positions per operation until the document closes. A new edit discards redo history.

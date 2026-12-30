@@ -23,7 +23,8 @@ enum { pad = 10, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
 	cmd_delete_line, cmd_search, cmd_line_cursors, cmd_next_match, cmd_skip_match,
 	cmd_find, cmd_find_next, cmd_find_previous, cmd_global_settings, cmd_local_settings, cmd_symbols, cmd_python,
 	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark, cmd_definition,
-	cmd_duplicate_up, cmd_duplicate_down, cmd_move_up, cmd_move_down, cmd_cursor_above, cmd_cursor_below };
+	cmd_duplicate_up, cmd_duplicate_down, cmd_move_up, cmd_move_down, cmd_cursor_above, cmd_cursor_below,
+	cmd_back, cmd_forward };
 
 static BOOL report(DWORD error);
 static void command(int id);
@@ -49,7 +50,7 @@ static void title(void)
 		else swprintf_s(warning, _countof(warning), L" [Cannot read %s .tkeditor]", scope);
 		break;
 	}
-	swprintf_s(caption, _countof(caption), L"%s%s â€” tkeditor%s",
+	swprintf_s(caption, _countof(caption), L"%s%s \u2014 tkeditor%s",
 		doc.saved == doc.revision ? L"" : L"*", *path ? path : L"Untitled", warning);
 	SetWindowTextW(window, caption);
 }
@@ -128,6 +129,12 @@ static void reveal(void)
 #include "snippets.h"
 #include "cursors.h"
 
+typedef struct VisitFile {
+	struct VisitFile *next;
+	wchar_t name[MAX_PATH];
+} VisitFile;
+static VisitFile *visit_file, *visit_files;
+
 // The active buffer lives in the editor globals. Only inactive slots own data.
 typedef struct {
 	Document buffer;
@@ -136,6 +143,7 @@ typedef struct {
 	int row, column, goal, count, primary, untitled;
 	Caret *carets;
 	SnippetState snippet;
+	VisitFile *visit;
 } Tab;
 static Tab *tabs;
 static int tab_count = 1, active_tab, first_tab;
@@ -566,6 +574,7 @@ static int remap_position(const Document *next, int pos)
 }
 
 #include "bookmarks.h"
+#include "navigation.h"
 
 static DWORD reload_document(void)
 {
@@ -659,6 +668,7 @@ static BOOL save_document(BOOL as)
 	}
 	refresh_bookmarks(&doc);
 	wcscpy_s(path, MAX_PATH, name);
+	if (visit_file && !same) wcscpy_s(visit_file->name,MAX_PATH,path);
 	save_bookmarks();
 	title();
 	redraw();
@@ -685,6 +695,7 @@ static void release_tab(Tab *t)
 
 static void free_tabs(void)
 {
+	free_navigation();
 	while (closed_marks) restore_bookmarks(NULL,closed_marks->name);
 	for (int i = 0; i < tab_count; ++i)
 		if (i != active_tab) release_tab(&tabs[i]);
@@ -700,7 +711,7 @@ static void activate_tab(int index)
 	close_palette();
 	if (index == active_tab) return;
 	Tab *old = &tabs[active_tab];
-	*old = (Tab){doc,disk_version,{0},top,left,goal,caret_count,primary_index,untitled,carets,snippet};
+	*old = (Tab){doc,disk_version,{0},top,left,goal,caret_count,primary_index,untitled,carets,snippet,visit_file};
 	wcscpy_s(old->name,MAX_PATH,path);
 	active_tab = index;
 	Tab *next = &tabs[index];
@@ -715,6 +726,7 @@ static void activate_tab(int index)
 	untitled = next->untitled;
 	carets = next->carets;
 	snippet = next->snippet;
+	visit_file = next->visit;
 	*next = (Tab){0};
 	++document_id;
 	check_document();
@@ -763,6 +775,7 @@ static void close_tab(int index)
 		end_snippet();
 		destroy_document(&doc);
 		doc = blank;
+		visit_file = NULL;
 		path[0] = 0;
 		untitled = 1;
 		next_untitled = 2;
@@ -1158,6 +1171,9 @@ static void command(int id)
 	case cmd_symbols: show_palette(symbol_palette); break;
 	case cmd_switch_header_source: switch_header_source(); break;
 	case cmd_definition: go_to_definition(hovered_identifier()); break;
+	case cmd_back: case cmd_forward:
+		if (d == &doc) navigate_history(id == cmd_back ? -1 : 1);
+		break;
 	case cmd_bookmark: toggle_bookmark(); break;
 	case cmd_next_bookmark: next_bookmark(); break;
 	case cmd_snippet: show_palette(snippet_palette); break;
@@ -1281,10 +1297,15 @@ static void key_down(int key)
 	}
 }
 
-static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
+static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 {
 	static wchar_t high;
 	static int wheel;
+	if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && (w == VK_LEFT || w == VK_RIGHT) &&
+		!palette && GetKeyState(VK_MENU) < 0 && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
+		command(w == VK_LEFT ? cmd_back : cmd_forward);
+		return 0;
+	}
 	// Ctrl+Alt can arrive as either a regular or a system key.
 	if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && (w == VK_UP || w == VK_DOWN) &&
 		!palette && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) < 0 && GetKeyState(VK_SHIFT) >= 0) {
@@ -1476,6 +1497,23 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 	return DefWindowProcW(hwnd, msg, w, l);
 }
 
+// A single action can switch tabs and then jump to a search hit. Ignore
+// synchronous messages sent along the way and record only the destination.
+static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
+{
+	static BOOL handling;
+	if (handling || hwnd != window) return handle_message(hwnd,msg,w,l);
+	handling = TRUE;
+	UINT id = document_id;
+	int cursor = doc.cursor;
+	unsigned long long revision = doc.revision;
+	LRESULT result = handle_message(hwnd,msg,w,l);
+	if (id != document_id || cursor != doc.cursor || revision != doc.revision)
+		record_position();
+	handling = FALSE;
+	return result;
+}
+
 static DWORD resolve_launch(const wchar_t *argument, wchar_t *file)
 {
 	file[0] = root[0] = 0;
@@ -1558,7 +1596,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 			GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED),
 		.hCursor = LoadCursorW(NULL, IDC_IBEAM), .lpszClassName = L"tkeditorWindow"};
 	if (!RegisterClassExW(&cls) || !init_document(&doc, NULL, 0)) return 1;
-	window = CreateWindowW(cls.lpszClassName, L"Untitled â€” tkeditor", WS_OVERLAPPEDWINDOW,
+	window = CreateWindowW(cls.lpszClassName, L"Untitled \u2014 tkeditor", WS_OVERLAPPEDWINDOW,
 		CW_USEDEFAULT, CW_USEDEFAULT, 1000, 720, NULL, NULL, instance, NULL);
 	if (!window || !init_renderer(window)) {
 		MessageBoxW(NULL, L"Could not initialize the window or Direct3D 11.", L"tkeditor", MB_ICONERROR);
@@ -1580,6 +1618,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 	SetTimer(window, 2, 500, NULL);
 	if (*file) change_document(open_existing,file);
 	else if (*root) command(cmd_open);
+	record_position();
 	ShowWindow(window, show);
 	reveal();
 	// Warm up only the interpreter, never execute a snippet on startup.

@@ -12,6 +12,8 @@ static const struct {
 	{cmd_search, L"Global Search", L"Ctrl+Shift+F"},
 	{cmd_symbols, L"Go to Symbol", L"Ctrl+Shift+O"},
 	{cmd_definition, L"Go to Definition", L"Ctrl+U"},
+	{cmd_back, L"Go Back", L"Alt+Left"},
+	{cmd_forward, L"Go Forward", L"Alt+Right"},
 	{cmd_line, L"Go to Line", L"Ctrl+G"},
 	{cmd_bookmark, L"Toggle Line Bookmark", L"Ctrl+Shift+X"},
 	{cmd_next_bookmark, L"Next Bookmark", L"Ctrl+Shift+C"},

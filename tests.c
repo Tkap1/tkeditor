@@ -153,6 +153,11 @@ static void press_ctrl(int key, BOOL shift)
 	press_key(key, TRUE, shift);
 }
 
+static void press_alt(int key)
+{
+	press_modified(key,FALSE,FALSE,TRUE);
+}
+
 static void control_characters(void)
 {
 	assert(!doc.length && !palette);
@@ -423,6 +428,7 @@ static void find_tests(void)
 	const wchar_t sample[] = L"FOO foobar foo\r\nFoo foo\nfoo. \U0001F600foo";
 	edit(sample,_countof(sample)-1,0);
 	int cursor = doc.cursor, scroll = top;
+	record_position();
 	press_ctrl('F',FALSE);
 	assert(palette == find_palette && !query.length);
 	type_query(L"foo");
@@ -436,6 +442,10 @@ static void find_tests(void)
 	assert(paint(400,200) && doc.cursor == cursor && top == scroll && !finder.pattern);
 	type_query(L"\r");
 	assert(!palette && doc.anchor == 0 && doc.cursor == 3);
+	press_alt(VK_LEFT);
+	assert(doc.cursor == cursor);
+	press_alt(VK_RIGHT);
+	assert(doc.cursor == 3);
 	press_key(VK_F3,FALSE,FALSE);
 	assert(doc.anchor == 4 && doc.cursor == 7);
 	press_key(VK_F3,FALSE,TRUE);
@@ -1146,11 +1156,18 @@ static void global_search_tests(void)
 	assert(!palette && doc.cursor == doc.lines[1]+4 && doc.revision != doc.saved);
 	command(cmd_new);
 	int open_count = tab_count;
+	record_position();
+	int origin = visit_index;
 	press_ctrl('F',TRUE);
 	wait_for_search();
 	assert(results == 1 && preview != &doc && wcsstr(preview->text,L"UNSAVED"));
 	type_query(L"\r");
 	assert(!palette && tab_count == open_count && wcsstr(path,nested));
+	assert(visit_index == origin+1);
+	press_alt(VK_LEFT);
+	assert(!*path && !doc.length);
+	press_alt(VK_RIGHT);
+	assert(wcsstr(path,nested) && doc.cursor == doc.lines[1]+4);
 	command(cmd_undo);
 	assert(!wcscmp(doc.text,b) && doc.revision == doc.saved);
 	press_ctrl('F',TRUE);
@@ -1192,6 +1209,7 @@ static void symbol_tests(void)
 	close_palette();
 	const wchar_t source[] = L"ordinary\n\tstruct Apple; enum Berry; struct Pear;";
 	edit(source,_countof(source)-1,0);
+	press_ctrl(VK_HOME,FALSE);
 	press_ctrl('O',TRUE);
 	wait_for_search();
 	assert(scan.local && results == 3 && preview == &doc && paint(400,200));
@@ -1227,6 +1245,10 @@ static void symbol_tests(void)
 	assert(results == 1);
 	type_query(L"\r");
 	assert(!palette && doc.cursor == doc.lines[1]+15 && doc.saved != doc.revision);
+	press_alt(VK_LEFT);
+	assert(!doc.cursor);
+	press_alt(VK_RIGHT);
+	assert(doc.cursor == doc.lines[1]+15);
 	command(cmd_undo);
 	assert(!doc.length && doc.saved == doc.revision);
 	const wchar_t *nested = L"sub dir\\deep\\symbols.c";
@@ -1365,6 +1387,71 @@ static void header_source_tests(void)
 	puts("Header and source priority, same directory and cancellation passed");
 }
 
+static void navigation_tests(void)
+{
+	assert(!*path && !doc.length && tab_count == 1);
+	Document sample;
+	const wchar_t text[] = L"abcdef\nsecond\nthird\nfourth";
+	assert(init_document(&sample,text,_countof(text)-1));
+	assert(!save_file(&sample,L"jump.c") && !save_file(&sample,L"jump.h"));
+	destroy_document(&sample);
+	change_document(open_existing,L"jump.c");
+	record_position();
+	int origin = visit_index;
+	press_key(VK_RIGHT,FALSE,FALSE);
+	press_key(VK_RIGHT,FALSE,FALSE);
+	assert(visit_index == origin);
+	press_ctrl('I',FALSE);
+	assert(wcsstr(path,L"jump.h") && !doc.cursor && visit_index == origin+1);
+	press_alt(VK_LEFT);
+	assert(wcsstr(path,L"jump.c") && doc.cursor == 2);
+	press_key(VK_RIGHT,FALSE,FALSE);
+	press_alt(VK_RIGHT);
+	assert(wcsstr(path,L"jump.h") && !doc.cursor);
+	press_key(VK_DOWN,FALSE,FALSE);
+	press_key(VK_END,FALSE,FALSE);
+	press_ctrl('G',FALSE);
+	type_query(L"4\r");
+	assert(doc.cursor == doc.lines[3] && visit_index == origin+3);
+	press_alt(VK_LEFT);
+	assert(doc.cursor == line_end(&doc,1));
+	press_key(VK_DOWN,FALSE,FALSE);
+	press_alt(VK_RIGHT);
+	assert(doc.cursor == line_end(&doc,2));
+	press_alt(VK_LEFT);
+	press_alt(VK_LEFT);
+	press_alt(VK_LEFT);
+	assert(wcsstr(path,L"jump.c") && doc.cursor == 3 && tab_count == 2);
+	press_ctrl('W',FALSE);
+	assert(wcsstr(path,L"jump.h") && tab_count == 1);
+	press_palette(TRUE);
+	type_query(L"go back\r");
+	assert(wcsstr(path,L"jump.c") && doc.cursor == 3 && tab_count == 2);
+	press_ctrl('W',FALSE);
+	LPARAM click = MAKELPARAM(text_origin()+2*gpu.cw,tab_height()+pad+(2-top)*gpu.ch+1);
+	SendMessageW(window,WM_LBUTTONDOWN,0,click);
+	SendMessageW(window,WM_LBUTTONUP,0,click);
+	assert(doc.cursor == doc.lines[2]+2);
+	press_alt(VK_LEFT);
+	assert(!doc.cursor);
+	press_alt(VK_RIGHT);
+	assert(doc.cursor == doc.lines[2]+2);
+	press_ctrl('I',FALSE);
+	press_ctrl('W',FALSE);
+	assert(DeleteFileW(L"jump.c"));
+	int previous = visit_index;
+	press_alt(VK_LEFT);
+	assert(visit_index == previous-2 && wcsstr(path,L"jump.h") && tab_count == 1);
+	press_alt(VK_RIGHT);
+	assert(visit_index == previous);
+	press_ctrl('W',FALSE);
+	press_alt(VK_LEFT);
+	assert(wcsstr(path,L"jump.h") && tab_count == 1);
+	press_ctrl('W',FALSE);
+	assert(DeleteFileW(L"jump.h"));
+	puts("Position history, same-line changes, branching, tab switching and reopening passed");
+}
+
 static void tab_tests(void)
 {
 	assert(tab_count == 1 && !*path);
@@ -1425,9 +1512,15 @@ static void definition_tests(void)
 	const wchar_t usage[] = L"void foo(int,float,char);\nvoid call() { foo(a,b,c); s_foo my_foo; g_count++; live_value++; }";
 	edit(usage,_countof(usage)-1,0);
 	move_caret(&doc,(int)(wcsstr(doc.text,L"foo(a")-doc.text)+1,FALSE);
+	record_position();
+	int origin = doc.cursor;
 	press_ctrl('U',FALSE);
 	wait_for_search();
 	assert(tab_count == 2 && wcsstr(path,file) && doc.cursor == wcsstr(source,L"foo(\n")-source);
+	press_alt(VK_LEFT);
+	assert(!*path && doc.cursor == origin);
+	press_alt(VK_RIGHT);
+	assert(wcsstr(path,file) && doc.cursor == wcsstr(source,L"foo(\n")-source);
 	press_ctrl(VK_PRIOR,FALSE);
 	move_caret(&doc,(int)(wcsstr(doc.text,L"s_foo")-doc.text)+2,FALSE);
 	go_to_definition((int)(wcsstr(doc.text,L"g_count")-doc.text));
@@ -1810,6 +1903,7 @@ static void navigation(void)
 	recent_path[0] = 0;
 	command(cmd_close);
 	header_source_tests();
+	navigation_tests();
 	tab_tests();
 	definition_tests();
 	hint_tests();
@@ -2410,6 +2504,10 @@ static void rendering(void)
 	window = CreateWindowW(cls.lpszClassName, L"Test", WS_OVERLAPPEDWINDOW,
 		0, 0, 500, 300, NULL, NULL, cls.hInstance, NULL);
 	assert(window && init_renderer(window));
+	title();
+	wchar_t caption[64];
+	assert(GetWindowTextW(window,caption,_countof(caption)));
+	assert(!wcscmp(caption,L"Untitled \u2014 tkeditor"));
 	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,200));
 	system_menu_tests();
 	SendMessageW(window, WM_CHAR, 'M', 0);
