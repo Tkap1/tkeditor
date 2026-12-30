@@ -268,7 +268,7 @@ static BOOL replace_range(Document *d, int a, int b, const wchar_t *s, int n)
 typedef struct {
 	int a, b;
 	const wchar_t *text;
-	int length, trailing;
+	int length, trailing, anchor_delta;
 } Change;
 
 // Apply ordered, disjoint edits as one undoable span. Return the new

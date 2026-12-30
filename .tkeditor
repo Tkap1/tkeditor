@@ -9,6 +9,9 @@ cursor_color: 0x76D8E8;
 string: 0xCE9178;
 comment: 0x00CC00;
 extend_comments: true;
+
+# Quick Swap cycles through these words in order.
+add_swap: "x|y|z";
 "return|break|continue|goto": 0xAA55AA;
 indentation_display_size: 2;
 scroll_offset: 0.5;
@@ -47,6 +50,10 @@ add_blacklist_file: "\.tags";
 add_blacklist_file: "changelog\.txt";
 add_blacklist_file: ".+\.funcs";
 
+add_swap: "x|y|z";
+add_swap: "r|g|b";
+add_swap: "true|false";
+
 # Command shortcuts. Use null to unbind a command.
 open_file: "Ctrl+P";
 switch_between_header_and_source: "Ctrl+I";
@@ -76,6 +83,7 @@ undo: "Ctrl+Z";
 redo: "Ctrl+Y, Ctrl+Shift+Z";
 delete_line: "Ctrl+X";
 toggle_line_comment: "Ctrl+Slash";
+quick_swap: "Ctrl+Q";
 move_line_up: "Alt+Up";
 move_line_down: "Alt+Down";
 duplicate_line_above: "Alt+Shift+Up";

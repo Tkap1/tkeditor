@@ -2346,6 +2346,83 @@ static void write_rules(int layer, const wchar_t *text)
 	check_settings();
 }
 
+static void quick_swap_tests(void)
+{
+	Document saved = doc;
+	const wchar_t sample[] = L"x\ntrue\nextra";
+	assert(init_document(&doc,sample,_countof(sample)-1));
+	write_rules(0,L"add_swap: \"x|y|z\";\nadd_swap: \"true|false\";");
+	assert(settings[0].swap_count == 2 && bound_command(parse_hotkey(L"Ctrl+Q")) == cmd_quick_swap);
+	press_ctrl('Q',FALSE);
+	assert(doc.text[0] == 'y' && doc.cursor == 1 && doc.anchor == 1);
+	press_ctrl('Q',FALSE);
+	assert(doc.text[0] == 'z');
+	press_ctrl('Q',FALSE);
+	assert(!wcscmp(doc.text,sample));
+	move_caret(&doc,10,FALSE);
+	Edit *before = doc.undo;
+	press_ctrl('Q',FALSE);
+	assert(doc.undo == before && doc.cursor == 10);
+	move_caret(&doc,8,FALSE);
+	press_ctrl('Q',FALSE);
+	assert(!wcscmp(doc.text,L"x\ntrue\neytra") && doc.cursor == 9);
+	command(cmd_undo);
+	move_caret(&doc,doc.length,FALSE);
+	type_query(L"x");
+	for (const wchar_t *value = L"yzx"; *value; ++value) {
+		press_ctrl('Q',FALSE);
+		assert(doc.cursor == 13 && doc.anchor == 13 && doc.text[11] == 'a' && doc.text[12] == *value);
+	}
+	doc.anchor = 11;
+	before = doc.undo;
+	press_ctrl('Q',FALSE);
+	assert(doc.undo == before && doc.anchor == 11 && doc.cursor == 13);
+	for (int i = 0; i < 4; ++i) command(cmd_undo);
+	assert(!wcscmp(doc.text,sample));
+	doc.anchor = 6;
+	doc.cursor = 2;
+	press_ctrl('Q',FALSE);
+	assert(!wcscmp(doc.text,L"x\nfalse\nextra") && doc.anchor == 7 && doc.cursor == 2);
+	command(cmd_undo);
+	assert(doc.anchor == 6 && doc.cursor == 2 && !wcscmp(doc.text,sample));
+	command(cmd_redo);
+	assert(doc.anchor == 7 && doc.cursor == 2);
+	press_ctrl('Q',FALSE);
+	assert(!wcscmp(doc.text,sample));
+	write_rules(1,L"add_swap: \"x|long\";");
+	write_rules(1,L"add_swap: \"x||bad\";");
+	assert(settings[1].error_line == 1);
+	command(cmd_all);
+	command(cmd_line_cursors);
+	press_ctrl('Q',FALSE);
+	assert(caret_count == 3 && !wcscmp(doc.text,L"long\nfalse\nextra"));
+	assert(carets[0].pos == 4 && carets[1].pos == 10 && doc.cursor == doc.length);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,sample) && caret_count == 3 && carets[1].pos == 6);
+	carets[0] = (Caret){2,2,-1};
+	carets[1] = (Caret){4,4,-1};
+	carets[2] = (Caret){12,7,-1};
+	sync_primary();
+	press_ctrl('Q',FALSE);
+	assert(caret_count == 2 && !wcscmp(doc.text,L"x\nfalse\nextra"));
+	assert(doc.anchor == 13 && doc.cursor == 8);
+	command(cmd_undo);
+	assert(caret_count == 3 && doc.anchor == 12 && doc.cursor == 7);
+	single_cursor();
+	assert(DeleteFileW(settings[1].file));
+	check_settings();
+	doc.anchor = 8;
+	doc.cursor = 9;
+	press_palette(TRUE);
+	type_query(L"quick_swap\r");
+	assert(!palette && !wcscmp(doc.text,L"x\ntrue\neytra") && doc.anchor == 8 && doc.cursor == 9);
+	destroy_document(&doc);
+	doc = saved;
+	title();
+	reveal();
+	puts("Quick Swap, exact selections, wraparound, local overrides and multiple cursors passed");
+}
+
 static void scroll_settings(void)
 {
 	Motion m = {0};
@@ -2777,6 +2854,7 @@ static void color_settings(void)
 	keybinding_tests();
 	startup_binding_tests();
 	scroll_settings();
+	quick_swap_tests();
 	syntax_colors();
 	comment_extensions();
 	editor_color_tests();

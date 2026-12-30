@@ -47,6 +47,7 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Copy | Ctrl+C | Copy selected text to the clipboard. |
 | Paste | Ctrl+V | Insert clipboard text at each cursor, replacing selections. |
 | Delete Line | Ctrl+X | Remove current or selected lines without changing the clipboard. |
+| Quick Swap | Ctrl+Q | Cycle selected text or a matching value at each cursor through a configured list. |
 | Toggle Line Comment | Ctrl+Slash | Comment or uncomment the current or selected lines at every cursor. |
 | Move Line Up | Alt+Up | Shift current or selected lines up one row. |
 | Move Line Down | Alt+Down | Shift current or selected lines down one row. |
@@ -451,6 +452,19 @@ Rules match the entire name at any depth, ignoring case. Folder names are litera
 Every `add_blacklist_file` value is an ICU regular expression. Escape literal dots with `\.`. For example, `\.tags` matches only `.tags`, while `.tags` also matches `xtags`. Write backslashes directly. For example, `.*\.bat` matches `build.bat` and `MAKE.BAT` while keeping `build.bat.bak`. To match a literal filename containing regex characters, quote it with `\Q` and `\E`, as in `add_blacklist_file: "\Qcopy (1).cpp\E";`. An invalid pattern leaves the last valid settings active.
 
 Excluded files remain available through Open File, Find, current-file Go to Symbol, Go to Definition and function argument hints.
+
+### Quick Swap
+
+Add a line to either `.tkeditor` for each group of two or more values.
+
+```text
+add_swap: "x|y|z";
+add_swap: "true|false";
+```
+
+With the caret after the `x` in `ax`, press **Ctrl+Q** repeatedly to get `ay`, then `az`, then `ax` again. Quick Swap uses the longest configured value touching the caret, even inside a larger word. Ties favor the leftmost match. With a selection, the entire selection must match and the replacement stays selected. Matching is case-sensitive, and spaces inside the quotes are significant.
+
+Local groups take priority over global groups. Within a file, later groups take priority. Unmatched text stays unchanged. All cursors swap in one undo step. Remap the command with `quick_swap: "Ctrl+Q";`.
 
 ### Global Search
 

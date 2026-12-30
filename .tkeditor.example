@@ -23,6 +23,9 @@ string: 0xCE9178;
 comment: 0x00CC00;
 extend_comments: true;
 
+# Quick Swap cycles through these words in order.
+add_swap: "x|y|z";
+
 # F1 > Run Python Snippet. The hotkey line is optional.
 "python_Uppercase selection": """
 # hotkey: Ctrl+Shift+U
@@ -70,6 +73,7 @@ undo: "Ctrl+Z";
 redo: "Ctrl+Y, Ctrl+Shift+Z";
 delete_line: "Ctrl+X";
 toggle_line_comment: "Ctrl+Slash";
+quick_swap: "Ctrl+Q";
 move_line_up: "Alt+Up";
 move_line_down: "Alt+Down";
 duplicate_line_above: "Alt+Shift+Up";

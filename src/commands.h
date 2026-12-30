@@ -7,7 +7,7 @@ enum { cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
 	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark, cmd_definition,
 	cmd_duplicate_up, cmd_duplicate_down, cmd_move_up, cmd_move_down, cmd_cursor_above, cmd_cursor_below,
 	cmd_back, cmd_forward, cmd_font_larger, cmd_font_smaller,
-	cmd_palette, cmd_prev_tab, cmd_next_tab, cmd_hints, cmd_toggle_comment, cmd_count };
+	cmd_palette, cmd_prev_tab, cmd_next_tab, cmd_hints, cmd_toggle_comment, cmd_quick_swap, cmd_count };
 
 static const struct {
 	int id;
@@ -40,6 +40,7 @@ static const struct {
 	{cmd_undo, L"Undo", L"undo"},
 	{cmd_redo, L"Redo", L"redo"},
 	{cmd_delete_line, L"Delete Line", L"delete_line"},
+	{cmd_quick_swap, L"Quick Swap", L"quick_swap"},
 	{cmd_toggle_comment, L"Toggle Line Comment", L"toggle_line_comment"},
 	{cmd_move_up, L"Move Line Up", L"move_line_up"},
 	{cmd_move_down, L"Move Line Down", L"move_line_down"},

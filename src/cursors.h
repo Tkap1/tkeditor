@@ -177,7 +177,7 @@ static BOOL edit_carets(Change *changes, int count, int primary)
 	caret_count = count;
 	primary_index = primary;
 	for (int i = 0; i < count; ++i)
-		carets[i] = (Caret){changes[i].a,changes[i].a,-1};
+		carets[i] = (Caret){changes[i].a+changes[i].anchor_delta,changes[i].a,-1};
 	finish_caret_edit(saved);
 	return TRUE;
 }

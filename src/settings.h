@@ -69,6 +69,8 @@ typedef struct {
 	URegularExpression **symbols;
 	int symbol_count;
 	Blacklist blacklist;
+	wchar_t **swaps;
+	int swap_count;
 	Snippet *snippets;
 	int snippet_count;
 } Settings;
@@ -173,6 +175,10 @@ static void free_rules(Settings *s)
 	s->symbols = NULL;
 	s->symbol_count = 0;
 	free_blacklist(&s->blacklist);
+	for (int i = 0; i < s->swap_count; ++i) free(s->swaps[i]);
+	free(s->swaps);
+	s->swaps = NULL;
+	s->swap_count = 0;
 	s->keys = (Keymap){0};
 	s->indentation_display_size = 0;
 	s->extend_comments = inherit_extension;
@@ -278,13 +284,24 @@ static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 	int id = command_id(key);
 	if (id) return bind_keys(&s->keys,id,p,line);
 	BOOL folder = !wcscmp(key,L"add_blacklist_folder");
-	if (folder || !wcscmp(key,L"add_blacklist_file")) {
+	BOOL swap = !wcscmp(key,L"add_swap");
+	if (swap || folder || !wcscmp(key,L"add_blacklist_file")) {
 		if (*p++ != '"') return FALSE;
 		wchar_t *end = wcschr(p,'"');
 		if (!end || end == p) return FALSE;
 		*end = 0;
 		end = spaces(end+1);
 		if (*end++ != ';' || *spaces(end)) return FALSE;
+		if (swap) {
+			if (!wcschr(p,'|') || *p == '|' || p[wcslen(p)-1] == '|' || wcsstr(p,L"||")) return FALSE;
+			wchar_t **groups = realloc(s->swaps,(s->swap_count+1)*sizeof(*groups));
+			if (!groups) return FALSE;
+			s->swaps = groups;
+			groups[s->swap_count] = _wcsdup(p);
+			if (!groups[s->swap_count]) return FALSE;
+			++s->swap_count;
+			return TRUE;
+		}
 		if (folder && (wcslen(p) >= MAX_PATH || wcspbrk(p,L"\\/"))) return FALSE;
 		Blacklist *list = &s->blacklist;
 		BlacklistEntry *items = realloc(list->items,(list->count+1)*sizeof(*items));
@@ -522,6 +539,8 @@ static void apply_settings(Settings *s, Settings *next)
 	s->symbols = next->symbols;
 	s->symbol_count = next->symbol_count;
 	s->blacklist = next->blacklist;
+	s->swaps = next->swaps;
+	s->swap_count = next->swap_count;
 	s->count = next->count;
 	s->indentation_display_size = next->indentation_display_size;
 	s->scroll_offset = next->scroll_offset;

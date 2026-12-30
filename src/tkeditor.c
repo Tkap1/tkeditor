@@ -1091,20 +1091,25 @@ static int word_boundary(const Document *d, int pos, BOOL backward)
 	return pos;
 }
 
+static BOOL word_at_caret(int p, int *a, int *b)
+{
+	if (p == doc.length || word_class(&doc,p) != 2) {
+		if (!p) return FALSE;
+		p = previous(&doc,p);
+		if (word_class(&doc,p) != 2) return FALSE;
+	}
+	*a = word_boundary(&doc,following(&doc,p),TRUE);
+	*b = word_boundary(&doc,p,FALSE);
+	return TRUE;
+}
+
 static void select_occurrence(BOOL skip)
 {
 	int a = min(doc.anchor,doc.cursor), b = max(doc.anchor,doc.cursor);
 	if (a == b) {
 		if (skip || caret_count) return;
-		int p = a;
-		if (p == doc.length || word_class(&doc,p) != 2) {
-			if (!p) return;
-			p = previous(&doc,p);
-			if (word_class(&doc,p) != 2) return;
-		}
+		if (!word_at_caret(a,&doc.anchor,&doc.cursor)) return;
 		end_snippet();
-		doc.anchor = word_boundary(&doc,following(&doc,p),TRUE);
-		doc.cursor = word_boundary(&doc,p,FALSE);
 		goal = -1;
 		reveal();
 		return;
@@ -1127,7 +1132,42 @@ static void select_occurrence(BOOL skip)
 	reveal();
 }
 
-enum { delete_word_left = -2, delete_word_right = 2, delete_line, newline };
+enum { delete_word_left = -2, delete_word_right = 2, delete_line, newline, quick_swap };
+
+static BOOL swap_change(Change *c, int anchor, int pos)
+{
+	int best = 0;
+	for (int layer = 1; layer >= 0; --layer) {
+		const Settings *s = &settings[layer];
+		for (int i = s->swap_count-1; i >= 0; --i) {
+			const wchar_t *group = s->swaps[i];
+			for (const wchar_t *word = group; ; ) {
+				int n = (int)wcscspn(word,L"|");
+				const wchar_t *end = word+n;
+				// Try matches ending at the caret first, then those under it.
+				int first = max(0,pos-n), last = min(pos,doc.length-n);
+				if (anchor != pos) {
+					first = min(anchor,pos);
+					last = abs(anchor-pos) == n ? first : -1;
+				}
+				for (int a = first; a <= last && n >= best; ++a) {
+					if (n == best && a >= c->a) break;
+					if (wmemcmp(doc.text+a,word,n)) continue;
+					const wchar_t *next = *end ? end+1 : group;
+					int length = (int)wcscspn(next,L"|");
+					*c = (Change){a,a+n,next,length,anchor > pos ? length : 0,
+						anchor == pos ? 0 : anchor > pos ? length : -length};
+					if (anchor != pos) return TRUE;
+					best = n;
+					break;
+				}
+				if (!*end) break;
+				word = end+1;
+			}
+		}
+	}
+	return best != 0;
+}
 
 static BOOL newline_change(Change *c)
 {
@@ -1187,11 +1227,24 @@ static void edit(const wchar_t *s, int n, int operation)
 		int anchor = multi ? carets[i].anchor : d->anchor;
 		int pos = multi ? carets[i].pos : d->cursor;
 		Change c = {min(anchor,pos),max(anchor,pos),s,n,0};
-		if (operation == newline) {
+		if (operation == quick_swap) {
+			BOOL matched = swap_change(&c,anchor,pos);
+			if (count && c.a < changes[count-1].b) {
+				// Multiple cursors on the same word only replace it once.
+				if (count <= primary) --primary;
+				continue;
+			}
+			if (!matched) {
+				// Keep the full selection boundary for overlap checks.
+				c.a = c.b;
+				c.trailing = c.b-pos;
+				c.anchor_delta = anchor-pos;
+			}
+		} else if (operation == newline) {
 			if (!newline_change(&c)) { ok = FALSE; break; }
 		} else if (operation) through_end = deletion_range(d,&c,operation);
 		if (c.length || c.a != c.b) changed = TRUE;
-		while (count && !c.length && c.a <= changes[count-1].b) {
+		while (operation != quick_swap && count && !c.length && c.a <= changes[count-1].b) {
 			Change prev = changes[--count];
 			if (count < primary) --primary;
 			c.a = min(prev.a,c.a);
@@ -1212,9 +1265,11 @@ static void edit(const wchar_t *s, int n, int operation)
 			if (d == &doc && snippet.count && !inside_stop(a,b)) end_snippet();
 			ok = d == &doc && snippet.count ? edit_stop(a,b,local.text,local.length) :
 				replace_range(d,a,b,local.text,local.length);
-			if (ok && local.trailing) {
+			if (ok && (local.trailing || local.anchor_delta)) {
 				d->cursor -= local.trailing;
-				d->anchor = d->undo->cursor_after = d->cursor;
+				d->anchor = d->cursor+local.anchor_delta;
+				d->undo->cursor_after = d->cursor;
+				d->undo->anchor_delta = local.anchor_delta;
 			}
 		}
 	}
@@ -1409,6 +1464,7 @@ static void command(int id)
 	case cmd_cursor_above: case cmd_cursor_below:
 		if (d == &doc) add_vertical_caret(id == cmd_cursor_above ? -1 : 1);
 		break;
+	case cmd_quick_swap: if (d == &doc) edit(NULL,0,quick_swap); break;
 	case cmd_toggle_comment:
 	case cmd_move_up: case cmd_move_down: case cmd_duplicate_up: case cmd_duplicate_down:
 		if (d == &doc) edit_lines(id);
@@ -1515,7 +1571,7 @@ static int bound_command(UINT hotkey)
 	if (palette) {
 		switch (id) {
 		case cmd_delete_line: return cmd_cut;
-		case cmd_toggle_comment: return 0;
+		case cmd_toggle_comment: case cmd_quick_swap: return 0;
 		case cmd_hints: case cmd_back: case cmd_forward: case cmd_prev_tab: case cmd_next_tab:
 		case cmd_bookmark: case cmd_next_bookmark: case cmd_definition: case cmd_switch_header_source:
 		case cmd_next_match: case cmd_skip_match: case cmd_cursor_above: case cmd_cursor_below:
