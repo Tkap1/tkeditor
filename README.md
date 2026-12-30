@@ -10,7 +10,7 @@ All the design (except for a few visual things) is done by me.
 
 ![tkeditor with four tabs, a bookmark on line 5 and six occurrences of star selected in stars.c](docs/screenshots/editing.png)
 
-*Select a word and press **Ctrl+D** to add the next occurrence. The screenshots use a sample C project with [custom syntax colors](#text-colors).*
+*Select a word and press **Ctrl+D** to add the next occurrence. All screenshots show a sample C project with tkeditor’s [default settings](.tkeditor.example).*
 
 More screenshots · [Command palette](#keybindings) · [Function argument hints](#function-argument-hints) · [Global search](#global-search)
 
