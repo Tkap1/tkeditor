@@ -24,7 +24,7 @@ enum { pad = 10, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
 	cmd_find, cmd_find_next, cmd_find_previous, cmd_global_settings, cmd_local_settings, cmd_symbols, cmd_python,
 	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark, cmd_definition,
 	cmd_duplicate_up, cmd_duplicate_down, cmd_move_up, cmd_move_down, cmd_cursor_above, cmd_cursor_below,
-	cmd_back, cmd_forward };
+	cmd_back, cmd_forward, cmd_font_larger, cmd_font_smaller };
 
 static BOOL report(DWORD error);
 static void command(int id);
@@ -41,7 +41,9 @@ static void redraw(void)
 
 static void title(void)
 {
-	wchar_t caption[MAX_PATH+96], warning[64] = {0};
+	wchar_t caption[MAX_PATH+96], warning[64] = {0}, size[16] = {0};
+	if (gpu.font_size != default_font_size)
+		swprintf_s(size,_countof(size),L" [%d pt]",gpu.font_size);
 	for (int i = 0; i < 2; ++i) {
 		int line = settings[i].error_line;
 		if (!line) continue;
@@ -50,8 +52,8 @@ static void title(void)
 		else swprintf_s(warning, _countof(warning), L" [Cannot read %s .tkeditor]", scope);
 		break;
 	}
-	swprintf_s(caption, _countof(caption), L"%s%s \u2014 tkeditor%s",
-		doc.saved == doc.revision ? L"" : L"*", *path ? path : L"Untitled", warning);
+	swprintf_s(caption, _countof(caption), L"%s%s \u2014 tkeditor%s%s",
+		doc.saved == doc.revision ? L"" : L"*", *path ? path : L"Untitled", size, warning);
 	SetWindowTextW(window, caption);
 }
 
@@ -1142,10 +1144,35 @@ static void go_to_definition(int hover)
 	poll_search();
 }
 
+static void update_layout(int width, int height)
+{
+	rows = max(1,(height-tab_height()-2*pad)/gpu.ch);
+	client_width = width;
+	update_scroll_limits();
+	if (palette) select_result(selected);
+	redraw();
+}
+
 static void command(int id)
 {
 	Document *d = active_document();
 	switch (id) {
+	case cmd_font_larger: case cmd_font_smaller: {
+		int size = gpu.font_size+(id == cmd_font_larger ? 1 : -1);
+		if (size < min_font_size || size > max_font_size) return;
+		RECT client;
+		if (!GetClientRect(window,&client)) return;
+		int row = row_of(&doc,doc.cursor);
+		BOOL visible = row >= top && row < top+rows;
+		if (!set_font_size(window,size)) {
+			MessageBoxW(window,L"Could not change the font size.",L"tkeditor",MB_ICONERROR);
+			return;
+		}
+		update_layout(client.right,client.bottom);
+		title();
+		if (visible) reveal();
+		break;
+	}
 	case cmd_open:
 		if (*root) show_palette(file_palette);
 		else { close_palette(); change_document(open_existing, NULL); }
@@ -1345,7 +1372,10 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		if (w == VK_MENU) { hide_hints(); return 0; }
 		break;
 	case WM_KEYDOWN:
-		if (!palette && (w == VK_PRIOR || w == VK_NEXT) && GetKeyState(VK_CONTROL) < 0 &&
+		if ((w == VK_ADD || w == VK_SUBTRACT) && GetKeyState(VK_CONTROL) < 0 &&
+			GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
+			command(w == VK_ADD ? cmd_font_larger : cmd_font_smaller);
+		} else if (!palette && (w == VK_PRIOR || w == VK_NEXT) && GetKeyState(VK_CONTROL) < 0 &&
 			GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
 			cycle_tab(w == VK_PRIOR ? -1 : 1);
 		} else if (w == VK_F1) {
@@ -1468,11 +1498,7 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 	case WM_SIZE:
 		if (w == SIZE_MINIMIZED) animating = FALSE;
 		if (gpu.cw && w != SIZE_MINIMIZED) {
-			rows = max(1, ((int)HIWORD(l)-tab_height()-2*pad)/gpu.ch);
-			update_scroll_limits();
-			client_width = LOWORD(l);
-			if (palette) select_result(selected);
-			redraw();
+			update_layout(LOWORD(l),HIWORD(l));
 			if (resizing) render_before_blocking();
 		}
 		return 0;

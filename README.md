@@ -317,6 +317,8 @@ The skipped count includes inaccessible paths, unsupported files such as binary 
 
 ## Editing controls
 
+Press **Ctrl+Numpad Plus** or **Ctrl+Numpad Minus** to change the font size by one point across all tabs and dialogs. The range is 6–48 points. Each launch starts at 13 points. The window title shows the size, such as `[14 pt]`, only when it differs from the default. F1 also offers **Increase Font Size** and **Decrease Font Size**.
+
 The main window suppresses the Windows system menu, including Alt followed by Down, Alt+Space, clicks on the title-bar icon and title-bar right-clicks. Alt+F4 and the standard window buttons still work.
 
 Ctrl shortcuts run without inserting control characters. Ctrl+I and Ctrl+M no longer act as Tab or Enter in the document, snippet fields or dialogs. Ctrl+Alt remains available for AltGr text input.

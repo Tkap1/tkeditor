@@ -13,23 +13,79 @@ typedef struct {
 	float normal_x, normal_y, alpha_delta, strip_flags;
 } Quad;
 
+typedef struct {
+	HDC dc;
+	HFONT font;
+	HBITMAP bitmap;
+	void *pixels;
+	ID3D11Texture2D *texture;
+} GlyphAtlas;
+
 static struct {
 	ID3D11Device *device;
 	ID3D11DeviceContext *ctx;
 	IDXGISwapChain *swap;
 	HANDLE frame_event;
 	ID3D11RenderTargetView *target;
-	ID3D11Texture2D *atlas;
+	GlyphAtlas atlas;
 	ID3D11Buffer *instances;
-	HDC dc;
-	HFONT font;
-	HBITMAP bitmap;
-	void *pixels;
+	int font_size;
 	UINT keys[1024];
 	int cw, ch, width, height, used;
 	HRESULT frame_error;
 	Quad batch[4096];
 } gpu;
+
+enum { min_font_size = 6, default_font_size = 13, max_font_size = 48 };
+
+static void free_atlas(GlyphAtlas atlas)
+{
+	if (atlas.dc) DeleteDC(atlas.dc);
+	if (atlas.bitmap) DeleteObject(atlas.bitmap);
+	if (atlas.font) DeleteObject(atlas.font);
+	if (atlas.texture) ID3D11Texture2D_Release(atlas.texture);
+}
+
+static BOOL set_font_size(HWND window, int points)
+{
+	assert(!gpu.used && points >= min_font_size && points <= max_font_size);
+	// Keep the current font usable until the entire replacement is ready.
+	GlyphAtlas next = {0};
+	next.dc = CreateCompatibleDC(NULL);
+	next.font = CreateFontW(-MulDiv(points,GetDpiForWindow(window),72),0,0,0,
+		FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,
+		FIXED_PITCH,L"Consolas");
+	TEXTMETRICW metrics;
+	if (!next.dc || !next.font || !SelectObject(next.dc,next.font) ||
+		!GetTextMetricsW(next.dc,&metrics)) goto failed;
+	int cw = metrics.tmAveCharWidth, ch = metrics.tmHeight+2;
+	BITMAPINFO info = {.bmiHeader = {sizeof(BITMAPINFOHEADER),cw,-ch,1,32,BI_RGB}};
+	next.bitmap = CreateDIBSection(next.dc,&info,DIB_RGB_COLORS,&next.pixels,NULL,0);
+	if (!next.bitmap || !SelectObject(next.dc,next.bitmap)) goto failed;
+	SetTextColor(next.dc,RGB(255,255,255));
+	SetBkColor(next.dc,0);
+	D3D11_TEXTURE2D_DESC tex = {
+		.Width = 32*cw, .Height = 32*ch, .MipLevels = 1, .ArraySize = 1,
+		.Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc.Count = 1,
+		.BindFlags = D3D11_BIND_SHADER_RESOURCE
+	};
+	ID3D11ShaderResourceView *view;
+	if (FAILED(ID3D11Device_CreateTexture2D(gpu.device,&tex,NULL,&next.texture)) ||
+		FAILED(ID3D11Device_CreateShaderResourceView(gpu.device,(ID3D11Resource*)next.texture,NULL,&view)))
+		goto failed;
+	ID3D11DeviceContext_PSSetShaderResources(gpu.ctx,0,1,&view);
+	ID3D11ShaderResourceView_Release(view);
+	free_atlas(gpu.atlas);
+	gpu.atlas = next;
+	gpu.font_size = points;
+	gpu.cw = cw;
+	gpu.ch = ch;
+	memset(gpu.keys,0,sizeof(gpu.keys));
+	return TRUE;
+failed:
+	free_atlas(next);
+	return FALSE;
+}
 
 #define check(call) do { gpu.frame_error = (call); if (FAILED(gpu.frame_error)) return FALSE; } while (0)
 
@@ -99,33 +155,7 @@ static BOOL init_renderer(HWND window)
 	ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &point);
 	ID3D11SamplerState_Release(point);
 
-	gpu.dc = CreateCompatibleDC(NULL);
-	gpu.font = CreateFontW(-MulDiv(13, GetDpiForWindow(window), 72), 0, 0, 0,
-		FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,
-		FIXED_PITCH, L"Consolas");
-	if (!gpu.dc || !gpu.font) return FALSE;
-	SelectObject(gpu.dc, gpu.font);
-	TEXTMETRICW metrics;
-	if (!GetTextMetricsW(gpu.dc, &metrics)) return FALSE;
-	gpu.cw = metrics.tmAveCharWidth;
-	gpu.ch = metrics.tmHeight + 2;
-	BITMAPINFO info = {.bmiHeader = {sizeof(BITMAPINFOHEADER), gpu.cw, -gpu.ch, 1, 32, BI_RGB}};
-	gpu.bitmap = CreateDIBSection(gpu.dc, &info, DIB_RGB_COLORS, &gpu.pixels, NULL, 0);
-	if (!gpu.bitmap) return FALSE;
-	SelectObject(gpu.dc, gpu.bitmap);
-	SetTextColor(gpu.dc, RGB(255,255,255));
-	SetBkColor(gpu.dc, 0);
-	D3D11_TEXTURE2D_DESC tex = {
-		.Width = 32*gpu.cw, .Height = 32*gpu.ch, .MipLevels = 1, .ArraySize = 1,
-		.Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc.Count = 1,
-		.BindFlags = D3D11_BIND_SHADER_RESOURCE
-	};
-	check(ID3D11Device_CreateTexture2D(dev, &tex, NULL, &gpu.atlas));
-	ID3D11ShaderResourceView *view;
-	check(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource*)gpu.atlas, NULL, &view));
-	ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &view);
-	ID3D11ShaderResourceView_Release(view);
-	return TRUE;
+	return set_font_size(window,default_font_size);
 }
 
 static BOOL begin_frame(int width, int height)
@@ -182,13 +212,13 @@ static void draw_rgba(int x, int y, int w, int h, UINT color, UINT key)
 		if (gpu.keys[slot]) flush_batch(); // submit before overwriting a cached glyph
 		RECT bounds = {0, 0, gpu.cw, gpu.ch};
 		wchar_t chars[] = {(wchar_t)key, (wchar_t)(key >> 16)};
-		if (key) ExtTextOutW(gpu.dc, 0, 1, ETO_OPAQUE, &bounds, chars, chars[1] ? 2 : 1, NULL);
-		else PatBlt(gpu.dc, 0, 0, gpu.cw, gpu.ch, WHITENESS);
+		if (key) ExtTextOutW(gpu.atlas.dc, 0, 1, ETO_OPAQUE, &bounds, chars, chars[1] ? 2 : 1, NULL);
+		else PatBlt(gpu.atlas.dc, 0, 0, gpu.cw, gpu.ch, WHITENESS);
 		GdiFlush();
 		UINT left = slot%32*gpu.cw, top = slot/32*gpu.ch;
 		D3D11_BOX box = {left, top, 0, left+gpu.cw, top+gpu.ch, 1};
-		ID3D11DeviceContext_UpdateSubresource(gpu.ctx, (ID3D11Resource*)gpu.atlas, 0,
-			&box, gpu.pixels, gpu.cw*4, 0);
+		ID3D11DeviceContext_UpdateSubresource(gpu.ctx, (ID3D11Resource*)gpu.atlas.texture, 0,
+			&box, gpu.atlas.pixels, gpu.cw*4, 0);
 		gpu.keys[slot] = key+1;
 	}
 	gpu.batch[gpu.used++] = (Quad){
@@ -242,12 +272,9 @@ static void draw_smooth_rect(double x, double y, int w, int h, UINT color, UINT 
 static void shutdown_renderer(void)
 {
 	if (gpu.frame_event) CloseHandle(gpu.frame_event);
-	if (gpu.dc) DeleteDC(gpu.dc);
-	if (gpu.bitmap) DeleteObject(gpu.bitmap);
-	if (gpu.font) DeleteObject(gpu.font);
+	free_atlas(gpu.atlas);
 	if (gpu.target) ID3D11RenderTargetView_Release(gpu.target);
 	if (gpu.instances) ID3D11Buffer_Release(gpu.instances);
-	if (gpu.atlas) ID3D11Texture2D_Release(gpu.atlas);
 	if (gpu.swap) IDXGISwapChain_Release(gpu.swap);
 	if (gpu.ctx) ID3D11DeviceContext_Release(gpu.ctx);
 	if (gpu.device) ID3D11Device_Release(gpu.device);

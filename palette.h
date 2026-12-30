@@ -14,6 +14,8 @@ static const struct {
 	{cmd_definition, L"Go to Definition", L"Ctrl+U"},
 	{cmd_back, L"Go Back", L"Alt+Left"},
 	{cmd_forward, L"Go Forward", L"Alt+Right"},
+	{cmd_font_larger, L"Increase Font Size", L"Ctrl+Numpad +"},
+	{cmd_font_smaller, L"Decrease Font Size", L"Ctrl+Numpad -"},
 	{cmd_line, L"Go to Line", L"Ctrl+G"},
 	{cmd_bookmark, L"Toggle Line Bookmark", L"Ctrl+Shift+X"},
 	{cmd_next_bookmark, L"Next Bookmark", L"Ctrl+Shift+C"},

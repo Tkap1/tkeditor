@@ -2495,6 +2495,46 @@ static void system_menu_tests(void)
 	puts("System menu suppression and Alt release passed");
 }
 
+static void font_size_tests(void)
+{
+	wchar_t original[MAX_PATH+96], caption[MAX_PATH+96];
+	assert(GetWindowTextW(window,original,_countof(original)));
+	RECT client;
+	assert(GetClientRect(window,&client));
+	int cw = gpu.cw, ch = gpu.ch;
+	assert(gpu.font_size == default_font_size);
+	command(cmd_all);
+	int cursor = doc.cursor, anchor = doc.anchor;
+	Edit *undo = doc.undo;
+	press_ctrl(VK_ADD,FALSE);
+	assert(gpu.font_size == default_font_size+1 && gpu.ch >= ch);
+	assert(GetWindowTextW(window,caption,_countof(caption)) && wcsstr(caption,L"tkeditor [14 pt]"));
+	assert(!gpu.keys[0] && paint(client.right,client.bottom) && gpu.keys[0]);
+	press_palette(TRUE);
+	type_query(L"font size");
+	int index = selected;
+	press_ctrl(VK_ADD,FALSE);
+	assert(gpu.font_size == default_font_size+2 && gpu.ch > ch);
+	assert(palette == action_palette && selected == index && !wcscmp(query.text,L"font size"));
+	assert(palette_layout().row == gpu.ch+8 && paint(client.right,client.bottom));
+	assert(rows == max(1,(client.bottom-tab_height()-2*pad)/gpu.ch));
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	press_ctrl(VK_SUBTRACT,FALSE);
+	press_ctrl(VK_SUBTRACT,FALSE);
+	assert(gpu.font_size == default_font_size && gpu.cw == cw && gpu.ch == ch);
+	assert(GetWindowTextW(window,caption,_countof(caption)) && !wcscmp(original,caption));
+	assert(doc.cursor == cursor && doc.anchor == anchor && doc.undo == undo);
+	assert(set_font_size(window,min_font_size));
+	press_ctrl(VK_SUBTRACT,FALSE);
+	assert(gpu.font_size == min_font_size);
+	assert(set_font_size(window,max_font_size));
+	press_ctrl(VK_ADD,FALSE);
+	assert(gpu.font_size == max_font_size);
+	assert(set_font_size(window,default_font_size));
+	move_caret(&doc,cursor,FALSE);
+	puts("Font resizing, glyph cache, palette layout and size limits passed");
+}
+
 static void rendering(void)
 {
 	assert(init_document(&doc, NULL, 0));
@@ -2656,6 +2696,7 @@ static void rendering(void)
 	assert(submissions == before+65 && !synced_submissions);
 	puts("Caret frame stability and failed resize recovery passed");
 	frame_loop_tests();
+	font_size_tests();
 	assert(DeleteFileW(settings[0].file));
 	SendMessageW(window, WM_TIMER, 2, 0);
 	assert(!highlight_line(&doc, 0, 0, 1));
