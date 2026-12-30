@@ -8,6 +8,12 @@ This is programmed entirely by GPT Astra 6.3 (with very minimal direction given,
 
 All the design (except for a few visual things) is done by me.
 
+![tkeditor with four tabs, a bookmark on line 5 and six occurrences of star selected in stars.c](docs/screenshots/editing.png)
+
+*Select a word and press **Ctrl+D** to add the next occurrence. The screenshots use a sample C project with [custom syntax colors](#text-colors).*
+
+More screenshots · [Command palette](#keybindings) · [Function argument hints](#function-argument-hints) · [Global search](#global-search)
+
 ## Commands and shortcuts
 
 Press **F1** and type a command name or its internal name to filter the palette. The table shows default shortcuts. A dash means the command has no default shortcut. See [Keybindings](#keybindings) to remap commands.
@@ -113,6 +119,8 @@ Local settings require launching with a file or directory. If the launch directo
 ### Keybindings
 
 The command palette shows the internal name used in `.tkeditor` and the current shortcut. Edit the global file for all projects or the local file for one project. Save to apply the change immediately.
+
+![Command palette filtered by line, showing command names, settings keys and shortcuts](docs/screenshots/commands.png)
 
 ```txt
 go_to_line: "CTRL+g";
@@ -378,15 +386,13 @@ The built-in scanner recognizes function bodies with arbitrary prefixes, structs
 
 ### Function argument hints
 
-Function hints appear in muted teal. For example, the call `fbo_add_color(&fbo, GL_RGBA16F, GL_LINEAR, false);` appears as
+Hold **Alt** to see parameter types and names in muted teal. In the example below, the hints show that `640` and `90` are the moon's x and y coordinates.
 
-```cpp
-fbo_add_color(s_fbo* fbo: &fbo, u32 internal_format: GL_RGBA16F, u32 filtering: GL_LINEAR, b8 wrap: false);
-```
+![Inline parameter hints for draw_sprite and other C functions in scene.c](docs/screenshots/hints.png)
 
 Labels are visual only. Clicking a label places the caret at the start of its argument. Selections, edits, clipboard contents and saved files use the original text. While the background lookup refreshes, unchanged and duplicated lines keep their labels. Edited lines get fresh labels when the lookup finishes.
 
-An empty call such as `fbo_add_color()` shows the full parameter list. As you type, supplied arguments keep their labels and the remaining parameters appear after the caret when it is at the end of the argument list. You can also hold Alt right after typing `(` or a comma. Until you type the closing parenthesis, the scanner uses the opening line.
+An empty call such as `draw_sprite()` shows the full parameter list. As you type, supplied arguments keep their labels and the remaining parameters appear after the caret when it is at the end of the argument list. You can also hold Alt right after typing `(` or a comma. Until you type the closing parenthesis, the scanner uses the opening line.
 
 Hints use the same source files and scanner as Go to Definition. They match the function name and prefer an exact argument count, then the shortest signature with room for all arguments (up to 128). A trailing comma reserves another argument. For equal counts, definitions take priority over prototypes. Overloads with the same argument count can be ambiguous.
 
@@ -429,6 +435,8 @@ Every `add_blacklist_file` value is an ICU regular expression. Escape literal do
 Excluded files remain available through Open File, Find, current-file Go to Symbol, Go to Definition and function argument hints.
 
 ### Global Search
+
+![Global search for draw_sprite with nine matches and a preview of the selected definition in render.c](docs/screenshots/search.png)
 
 The centered search dialog uses roughly 90% of the window's width and height. The results list and preview share the space below the input about equally and resize with the window.
 
