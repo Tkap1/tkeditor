@@ -1679,7 +1679,7 @@ static void tab_tests(void)
 	edit(L"one\ntwo",7,0);
 	command(cmd_all);
 	command(cmd_line_cursors);
-	command(cmd_new);
+	press_ctrl('N',FALSE);
 	assert(!caret_count && !doc.length && tab_count == 2);
 	expected_detail = L"Untitled-1";
 	message_reply = IDCANCEL;

@@ -1391,10 +1391,11 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 				if (w == 'L' && palette) close_palette();
 				command(w == 'L' ? cmd_line_cursors : w == 'O' ? cmd_symbols : cmd_search);
 			}
-		} else if ((w == 'P' || w == 'S' || w == 'G' || w == 'O' || w == 'W' || w == 'F' || w == 'I' || w == 'U') && GetKeyState(VK_CONTROL) < 0 &&
+		} else if ((w == 'N' || w == 'P' || w == 'S' || w == 'G' || w == 'O' || w == 'W' || w == 'F' || w == 'I' || w == 'U') && GetKeyState(VK_CONTROL) < 0 &&
 			GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
 			if (l & (1L<<30)) return 0;
 			switch (w) {
+			case 'N': command(cmd_new); break;
 			case 'P': command(cmd_open); break;
 			case 'I': if (!palette) command(cmd_switch_header_source); break;
 			case 'U': if (!palette) command(cmd_definition); break;

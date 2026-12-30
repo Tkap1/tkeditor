@@ -4,9 +4,73 @@
 
 A tabbed Windows text editor written in C17. It uses Win32 for the window, dialogs, clipboard and input, and Direct3D 11 for rendering.
 
-This is programmed entirely by GPT Astra 6.3.
+This is programmed entirely by GPT Astra 6.3 (under very small direction, check **[AGENTS.md](https://github.com/Tkap1/tkeditor/raw/refs/heads/main/AGENTS.md)**).
 
 All the design (except for a few visual things) is done by me.
+
+## Commands and shortcuts
+
+Press **F1** and type a command name to filter the palette. A dash means the command is available through the palette without a default shortcut.
+
+| Command | Key | Brief explanation |
+| --- | --- | --- |
+| Command Palette | F1 | Search and run commands. |
+| New File | Ctrl+N | Start a blank tab. |
+| Open File | Ctrl+P | Filter workspace files by name or browse with the Windows file dialog. |
+| Switch Between Header and Source | Ctrl+I | Open the matching C/C++ file in the same folder. |
+| Previous / Next Tab | Ctrl+Page Up / Ctrl+Page Down | Cycle through open tabs. |
+| Save | Ctrl+S | Write the active file, choosing a name if needed. |
+| Save As | — | Save the active document under a different name or path. |
+| Close File | Ctrl+W | Close the active tab. |
+| Open Global Settings | — | Open the `.tkeditor` beside the executable. |
+| Open Local Settings | — | Open the launch directory's `.tkeditor`. |
+| Exit | Alt+F4 | Close the editor and prompt for unsaved changes. |
+| Find | Ctrl+F | Count matches in the current document. Press Enter to select the first. |
+| Find Next | F3 | Select the next match of the last submitted search. |
+| Find Previous | Shift+F3 | Select the previous match. |
+| Global Search | Ctrl+Shift+F | Search workspace files with fuzzy matching or regex. |
+| Go to Symbol | Ctrl+Shift+O | Filter symbols in the current file or the workspace. |
+| Go to Definition | Ctrl+U | Jump to a likely C/C++ definition for the identifier at the caret or pointer. |
+| Show Function Hints | Hold Alt | Show parameter names and types inline at C/C++ calls. |
+| Go to Line | Ctrl+G | Jump to the start of a numbered line. |
+| Go Back | Alt+Left | Return to the previous line or file in cursor history. |
+| Go Forward | Alt+Right | Revisit the next position in cursor history. |
+| Toggle Line Bookmark | Ctrl+Shift+X | Mark or unmark the primary caret's line. |
+| Next Bookmark | Ctrl+Shift+C | Cycle through marked lines across files. |
+| Insert Snippet | Ctrl+O | Insert a text template with Tab stops. |
+| Run Python Snippet | — | Choose and run a script from settings. |
+| Undo | Ctrl+Z | Reverse the last edit. |
+| Redo | Ctrl+Y or Ctrl+Shift+Z | Reapply an undone edit. |
+| Select All | Ctrl+A | Select the entire document. |
+| Cut | — | Move selected text to the clipboard. |
+| Copy | Ctrl+C | Copy selected text to the clipboard. |
+| Paste | Ctrl+V | Insert clipboard text at each cursor, replacing selections. |
+| Delete Line | Ctrl+X | Remove current or selected lines without changing the clipboard. |
+| Move Line Up | Alt+Up | Shift current or selected lines up one row. |
+| Move Line Down | Alt+Down | Shift current or selected lines down one row. |
+| Duplicate Line Above | Alt+Shift+Up | Copy current or selected lines above the originals. |
+| Duplicate Line Below | Alt+Shift+Down | Copy current or selected lines below the originals. |
+| Add Next Occurrence | Ctrl+D | Select the current word or add the next match to the selection. |
+| Skip Current Occurrence | Ctrl+K | Move only the active selection to the next match. |
+| Add Cursors to Line Ends | Ctrl+Shift+L | Place a cursor at the end of each selected line. |
+| Add Cursor Above | Ctrl+Alt+Up | Add a cursor above the topmost one at the preferred column. |
+| Add Cursor Below | Ctrl+Alt+Down | Add a cursor below the bottommost one at the preferred column. |
+| Keep Active Cursor | Escape | Remove the other cursors. |
+| Move Caret | Arrow keys | Move one character or line. |
+| Move by Page | Page Up / Page Down | Move the caret by one screen. |
+| Line Start | Home | Toggle between the first non-whitespace character and column 1. |
+| Line End | End | Move to the end of the line. |
+| Move by Word | Ctrl+Left / Ctrl+Right | Move to the previous or next word boundary. |
+| Move by Block | Ctrl+Up / Ctrl+Down | Skip the adjacent run of blank or nonblank lines. |
+| Document Start / End | Ctrl+Home / Ctrl+End | Jump to the beginning or end of the document. |
+| Extend Selection | Shift+movement key or Shift+click | Select from the anchor to the new caret position. Dragging also selects text. |
+| New Line | Enter | Start a line with matching indentation. |
+| Insert Tab | Tab | Insert a tab or advance to the next snippet stop. |
+| Delete Character | Backspace / Delete | Delete before or after the caret. |
+| Delete by Word | Ctrl+Backspace / Ctrl+Delete | Delete to the previous or next word boundary. |
+| Scroll | Mouse wheel | Scroll the document vertically. |
+| Increase Font Size | Ctrl+Numpad + | Enlarge text by one point across tabs and dialogs. |
+| Decrease Font Size | Ctrl+Numpad - | Shrink text by one point across tabs and dialogs. |
 
 ## Build and run
 
@@ -43,7 +107,7 @@ To open files by double-clicking in Windows Explorer, right-click a file, choose
 
 The settings filename is `.tkeditor` for both global and project settings.
 
-Press **F1** and choose **Open Global Settings** for `.tkeditor` beside the executable or **Open Local Settings** for `.tkeditor` in the launch directory. Local settings require launching with a file or directory. If both locations coincide, both commands open the same file. If the file is missing, the editor displays a message and leaves the current document untouched. Neither command creates files.
+Local settings require launching with a file or directory. If the launch directory contains the executable, Open Global Settings and Open Local Settings open the same file. If the requested file is missing, the editor displays a message and leaves the current document untouched. Neither command creates files.
 
 ### Tab width
 
@@ -127,7 +191,7 @@ For project overrides, put another **`.tkeditor` in the launch directory**. For 
 
 ### Snippets
 
-Press **Ctrl+O** or choose **Insert Snippet** from F1. Type a name and press Enter or click a result. Escape closes the picker without inserting anything. The global settings template includes `fori`.
+The global settings template includes the `fori` snippet.
 
 Define a snippet in either `.tkeditor` using a quoted key beginning with `snippet_`. The picker displays the rest of the name. A project definition replaces a global snippet of the same name. The picker updates when settings reload.
 
@@ -148,7 +212,7 @@ Put the closing triple quotes on their own line. A trailing semicolon is optiona
 
 ### Python snippets
 
-Press **F1**, choose **Run Python Snippet**, filter by name and press **Enter**. Define scripts in either `.tkeditor` using the `python_` prefix and the same triple quotes as text snippets. Saving the settings reloads the picker and shortcuts. A local definition replaces the global script of the same name, including its shortcut.
+Define scripts in either `.tkeditor` using the `python_` prefix and the same triple quotes as text snippets. Saving the settings reloads the picker and shortcuts. A local definition replaces the global script of the same name, including its shortcut.
 
 ```text
 "python_Uppercase selection": """
@@ -196,25 +260,23 @@ One snippet runs at a time. Output from `print` doesn't edit the document. An ex
 
 ## Line bookmarks
 
-**Ctrl+Shift+X** toggles the gold bookmark beside the primary caret's line number. **Ctrl+Shift+C** jumps to the next marked line, continuing through the other tabs, reopening bookmarked files as needed and wrapping around. F1 also offers **Toggle Line Bookmark** and **Next Bookmark**. Neither command changes the document or clipboard.
+A gold marker appears beside each bookmarked line number. Next Bookmark reopens closed files as needed and wraps after the last bookmark. Neither bookmark command changes the document or clipboard.
 
 Bookmarks move with their lines when you insert or remove lines above them, including through undo and redo. Merging marked lines leaves one bookmark. When a file changes outside the editor, tkeditor looks for the nearest line matching the saved text fingerprint. If the text changed too, it falls back to the saved line number, clamped to the file.
 
 Each launch directory has a separate bookmark file under `%LOCALAPPDATA%\tkeditor\bookmarks-*.txt`. Launching with a file uses its parent directory. Only named files persist across sessions. With no launch path, bookmarks last for the current session.
 
-## Command palette
-
-**F1** opens a centered list of commands over the document. It includes Open File, Find, Find Next, Find Previous, Global Search, Go to Line, Insert Snippet, New File, Save, Save As, Close File, Undo, Redo, Cut, Copy, Paste, Select All and Exit.
+## Files, navigation and search
 
 ### Tabs
 
-Opening a file adds a tab or activates the existing tab for that full path. This includes Ctrl+I, search results and settings files. The first file replaces the untouched startup buffer. **New File** creates a blank tab. Each tab keeps its edits, undo history, selections, cursors, snippet stops and scroll position. Global Search and All Files symbol searches include unsaved edits in indexed files across tabs.
+Opening a file adds a tab or activates the existing tab for that full path. The first file replaces the untouched startup buffer. Each tab keeps its edits, undo history, selections, cursors, snippet stops and scroll position. Global Search and All Files symbol searches include unsaved edits in indexed files across tabs.
 
-Click a tab, scroll the wheel over the tab strip, or use **Ctrl+Page Up** and **Ctrl+Page Down** to cycle through tabs. Navigation wraps at both ends.
+Scroll the mouse wheel over the tab strip to cycle through tabs. Navigation wraps at both ends.
 
-A dot marks unsaved changes. Clicking anywhere on a tab, including the dot, selects it. **Ctrl+W** or **Close File** closes the active tab. Closing the last tab leaves an empty buffer. Closing a modified tab lets you save, discard or cancel. Exiting checks every modified tab.
+A dot marks unsaved changes. Clicking anywhere on a tab, including the dot, selects it. Closing the last tab leaves an empty buffer. Closing a modified tab lets you save, discard or cancel. Exiting checks every modified tab.
 
-**Ctrl+I** or **Switch Between Header and Source** in F1 opens a file with the same base name in the current file's directory. It checks the following extensions in order and leaves the document untouched if neither exists.
+**Switch Between Header and Source** checks extensions in this order. If neither file exists, the current tab stays active.
 
 | Current file | First choice | Second choice |
 | --- | --- | --- |
@@ -223,23 +285,27 @@ A dot marks unsaved changes. Clicking anywhere on a tab, including the dot, sele
 | `.h` | `.c` | `.cpp` |
 | `.hpp` | `.cpp` | `.c` |
 
-**Ctrl+G** opens Go to Line. Enter a line number from the gutter and press Enter to move to the start of that line. Invalid numbers keep the input open for correction. Escape cancels without changing the caret, selection or scroll position.
+Go to Line accepts the line numbers shown in the gutter. Invalid numbers keep the input open for correction. Escape cancels without changing the caret, selection or scroll position.
 
-**Ctrl+P** goes directly to Open File. With a launch directory, an empty query lists files most recently opened in this editor first, followed by unopened files in alphabetical order. Clearing the query restores this order. Without a launch directory, Open File uses the Windows file dialog.
+### Open File
+
+With a launch directory, an empty query lists files most recently opened in this editor first, followed by unopened files in alphabetical order. Clearing the query restores this order. Without a launch directory, Open File uses the Windows file dialog.
 
 Successful opens from either the palette or the Windows dialog update the history. Saving, previewing search results and opening a file in another program leave the order unchanged. History persists across restarts in `%LOCALAPPDATA%\tkeditor\recent.bin`. Delete that file to clear it. Tracking begins with this version.
 
-Type or paste with Ctrl+V to filter. Matching ignores case and accepts either slash direction. Letters can be separated, so `rdm` finds `README.md`. Exact names and filename prefixes rank above other consecutive matches, followed by matches with gaps. Matching letters are highlighted.
-
-Open File, Find, Global Search, Go to Line, Insert Snippet and command search share the document's editing controls, including Ctrl+Left/Right, Ctrl+Backspace/Delete, Shift selection, mouse dragging, Select All, cut, copy, paste, undo and redo. Each field has its own temporary selection and undo history. Closing it discards that history and leaves the document's editing history intact.
-
-Fields accept one line of up to 259 UTF-16 code units. Enter confirms the input. Tab inserts nothing. Pasting stops at the first tab, line break or other control character. These shortcuts apply to the editor's own fields. Native Windows file dialogs use Windows controls.
-
-The search input stays fixed as the results list grows or shrinks below it. Use Up, Down, Page Up, Page Down or the mouse wheel to move through results. **Ctrl+Home** selects the first result and **Ctrl+End** selects the last. **Home** and **End** move to the start and end of the input. Hold Shift to select text. When there are no results, Ctrl+Home and Ctrl+End also move within the input. Press Enter or click a row to run it. Escape or a click outside the palette dismisses it without changing the document.
+Matching ignores case and accepts either slash direction. Letters can be separated, so `rdm` finds `README.md`. Exact names and filename prefixes rank above other consecutive matches, followed by matches with gaps. Matching letters are highlighted.
 
 Open File scans filenames synchronously each time it opens, so large directory trees can delay it. It skips directory junctions and directory symlinks to prevent loops. A partial index hint means some paths were inaccessible or too long. Closing the palette releases the index.
 
 Tests cover argument parsing, quoted folders with spaces, empty directories, palette shortcuts, command execution, fuzzy ranking, dismissal and opening nested Unicode paths by keyboard and mouse. Single-line editing tests use a private clipboard buffer to avoid changing the system clipboard.
+
+### Dialog controls
+
+The editor's input fields share the document's editing controls. In these fields, Ctrl+X cuts the selection. Each field has its own temporary selection and undo history. Closing it discards that history and leaves the document's editing history intact.
+
+Fields accept one line of up to 259 UTF-16 code units. Enter confirms the input. Tab inserts nothing. Pasting stops at the first tab, line break or other control character. These shortcuts apply to the editor's own fields. Native Windows file dialogs use Windows controls.
+
+The search input stays fixed as the results list grows or shrinks below it. Use Up, Down, Page Up, Page Down or the mouse wheel to move through results. **Ctrl+Home** selects the first result and **Ctrl+End** selects the last. **Home** and **End** move to the start and end of the input. Hold Shift to select text. When there are no results, Ctrl+Home and Ctrl+End also move within the input. Press Enter or click a row to run it. Escape or a click outside the palette dismisses it without changing the document.
 
 When results extend beyond the visible list, a slim scrollbar appears on the right in the command palette, Open File, Insert Snippet and Global Search. Its position shows how far through the list you are. Its length reflects the fraction of results in view. The bar is a visual indicator only.
 
@@ -247,9 +313,9 @@ Across all searchable lists, matches with gaps appear dimmer. Consecutive matche
 
 ### Find in the current document
 
-Press **Ctrl+F** and type to see a live count of non-overlapping matches in the current document. Editing the query, browsing history and changing options update the count without moving the caret, selection or viewport. Press **Enter** to select the first match from the beginning of the document. Escape dismisses the dialog. An invalid expression or a search with no results leaves it open with a message.
+Editing the query, browsing history and changing options update the count of non-overlapping matches without moving the caret, selection or viewport. Press **Enter** to select the first match from the beginning of the document. An invalid expression or a search with no results leaves it open with a message.
 
-Use **F3** for the next match or **Shift+F3** for the previous one. Both wrap around the file. The editor selects the match and centers its starting line vertically where possible. A zero-width regex match places the caret at the matching position. With no submitted search yet, F3 opens Find.
+Find Next and Find Previous wrap around the file. The editor selects the match and centers its starting line vertically where possible. A zero-width regex match places the caret at the matching position. With no submitted search yet, F3 opens Find.
 
 Click an option or use its shortcut. All three are off by default.
 
@@ -263,7 +329,7 @@ Click an option or use its shortcut. All three are off by default.
 
 ### Cursor history
 
-**Alt+Left** goes back and **Alt+Right** goes forward through the primary cursor's positions across files. F1 lists **Go Back** and **Go Forward**. History lasts for the current session and is independent of text undo and redo.
+Cursor history tracks the primary caret. History lasts for the current session and is independent of text undo and redo.
 
 Each change of line or file adds one stop, including clicks, tab switches, edits, and jumps from Find, Global Search, Go to Symbol and Go to Definition. Moving within a line updates that stop's column. After going back, moving to another line or file replaces the forward history. Moving horizontally keeps it.
 
@@ -271,7 +337,7 @@ Navigation restores a single caret, reopening closed files when possible. It ski
 
 ### Go to Definition
 
-Press **Ctrl+U** or choose **Go to Definition** from F1. The identifier at the caret takes priority, including when the caret is immediately after its last character. If there is no identifier there, the editor checks the mouse pointer. Names are case-sensitive and include underscores.
+The identifier at the caret takes priority, including when the caret is immediately after its last character. If there is no identifier there, the editor checks the mouse pointer. Names are case-sensitive and include underscores.
 
 The editor checks the current buffer, then unsaved C/C++ tabs, then C/C++ source and header files in the launch directory and its subdirectories. Without a launch directory it checks the current buffer and other open C/C++ files. It centers the first likely definition and reuses an existing tab when possible. A missing match leaves the caret in place.
 
@@ -279,7 +345,7 @@ The built-in scanner recognizes function bodies with arbitrary prefixes, structs
 
 ### Function argument hints
 
-Hold **Alt** to show muted teal parameter labels before arguments in visible C/C++ function calls. Release Alt to hide them. For example, the call `fbo_add_color(&fbo, GL_RGBA16F, GL_LINEAR, false);` appears as
+Function hints appear in muted teal. For example, the call `fbo_add_color(&fbo, GL_RGBA16F, GL_LINEAR, false);` appears as
 
 ```cpp
 fbo_add_color(s_fbo* fbo: &fbo, u32 internal_format: GL_RGBA16F, u32 filtering: GL_LINEAR, b8 wrap: false);
@@ -293,7 +359,7 @@ Hints use the same source files and scanner as Go to Definition. They match the 
 
 ### Go to Symbol
 
-Press **Ctrl+Shift+O** or choose **Go to Symbol** from F1. Define symbols in either `.tkeditor` with one ICU regular expression per line. For example, these rules list `struct Point` and `enum Color` by their full matched text.
+Define symbols in either `.tkeditor` with one ICU regular expression per line. For example, these rules list `struct Point` and `enum Color` by their full matched text.
 
 ```text
 add_symbol: "\bstruct\s+\w+";
@@ -310,7 +376,7 @@ Go to Symbol remembers its query and selection for the current session independe
 
 ### Excluding folders and files from search
 
-Add one rule per name to the global or local `.tkeditor`. Both lists apply together to **Global Search** (Ctrl+Shift+F) and **Go to Symbol** (Ctrl+Shift+O) in **All Files** mode. Saving the settings refreshes an open search.
+Add one rule per name to the global or local `.tkeditor`. Both lists apply together to **Global Search** and **Go to Symbol** in **All Files** mode. Saving the settings refreshes an open search.
 
 ```text
 add_blacklist_folder: "foo";
@@ -331,7 +397,7 @@ Excluded files remain available through Open File, Find, current-file Go to Symb
 
 The centered search dialog uses roughly 90% of the window's width and height. The results list and preview share the space below the input about equally and resize with the window.
 
-Press **Ctrl+Shift+F** or choose **Global Search** from F1. Type to search file contents throughout the same directory tree as Open File. Launch with a directory such as `tkeditor.exe .` to enable it. Reopening a saved query or switching modes starts the background scan immediately. Typing waits for a 40 ms pause to group consecutive edits. The worker notifies the window as soon as the results are ready. For an indexed file already open in the editor, search includes unsaved edits.
+Global Search covers the same directory tree as Open File. Reopening a saved query or switching modes starts the background scan immediately. Typing waits for a 40 ms pause to group consecutive edits. The worker notifies the window as soon as the results are ready.
 
 - **Fuzzy** is the default. Letters match in order on one line, ignoring case. Consecutive matches rank first, with bonuses for word boundaries and exact case. For example, `getid` finds both `getId` and `get_user_id`.
 - **F2** or a click on the mode label switches between fuzzy and ICU regex search. Regex runs on each line and is case-sensitive by default. Try `(?i)\b(todo|fixme)\b` to find either word in any case. Whole-line regex matches rank first.
@@ -348,7 +414,7 @@ The skipped count includes inaccessible paths, unsupported files such as binary 
 
 ## Editing controls
 
-Press **Ctrl+Numpad Plus** or **Ctrl+Numpad Minus** to change the font size by one point across all tabs and dialogs. The range is 6–48 points. Each launch starts at 13 points. The window title shows the size, such as `[14 pt]`, only when it differs from the default. F1 also offers **Increase Font Size** and **Decrease Font Size**.
+The font size range is 6–48 points. Each launch starts at 13 points. The window title shows the size, such as `[14 pt]`, only when it differs from the default.
 
 The main window suppresses the Windows system menu, including Alt followed by Down, Alt+Space, clicks on the title-bar icon and title-bar right-clicks. Alt+F4 and the standard window buttons still work.
 
@@ -356,61 +422,35 @@ Ctrl shortcuts run without inserting control characters. Ctrl+I and Ctrl+M no lo
 
 The left gutter shows line numbers starting at 1, including blank lines. It highlights the caret's line, stays fixed during horizontal scrolling and widens as the document grows.
 
-| Action | Shortcut |
-| --- | --- |
-| Exit | Alt+F4 |
-| Save the current file or choose a name for an untitled document | Ctrl+S |
-| Undo / redo | Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z |
-| Select all | Ctrl+A |
-| Add the next occurrence of the selection | Ctrl+D |
-| Move the active selection to the next occurrence | Ctrl+K |
-| Add cursors to selected line ends | Ctrl+Shift+L |
-| Add a cursor above or below | Ctrl+Alt+Up / Ctrl+Alt+Down |
-| Delete the current line or selected lines without changing the clipboard | Ctrl+X |
-| Move the current or selected lines up or down | Alt+Up / Alt+Down |
-| Duplicate the current or selected lines above or below | Alt+Shift+Up / Alt+Shift+Down |
-| Cut selection / copy / paste | F1 → Cut / Ctrl+C / Ctrl+V |
-| Move the caret | Arrows, Home, End, Page Up, Page Down |
-| Toggle between the first non-whitespace character and the line start | Home |
-| Move to the previous or next word boundary | Ctrl+Left / Ctrl+Right |
-| Jump across a block of lines | Ctrl+Up / Ctrl+Down |
-| Go to the start or end of the document | Ctrl+Home / Ctrl+End |
-| Go to a line by number | Ctrl+G |
-| Go to C/C++ definition | Ctrl+U |
-| Go back / forward through cursor positions | Alt+Left / Alt+Right |
-| Show C/C++ function argument hints | Hold Alt |
-| Toggle line bookmark | Ctrl+Shift+X |
-| Next bookmark across files | Ctrl+Shift+C |
-| Extend selection | Shift with navigation keys, Shift+click or drag |
-| Insert a newline with matching indentation | Enter |
-| Insert a tab | Tab |
-| Delete before or after the caret | Backspace / Delete |
-| Delete to the previous or next word boundary | Ctrl+Backspace / Ctrl+Delete |
-| Scroll vertically | Mouse wheel |
+### Multiple cursors
 
-Select some text and press **Ctrl+D** to add the next matching occurrence to your selection. With a single cursor and no selection, the first press selects the word at the cursor. **Ctrl+K** moves only the active selection to the next match. For example, with occurrences 1 and 2 selected, Ctrl+K leaves 1 and 3 selected. Both shortcuts match literal text with the same capitalization, wrap at the end of the document and skip existing selections. If no unused match remains, the selection stays unchanged. F1 lists these commands as **Add Next Occurrence** and **Skip Current Occurrence**.
+With one cursor and no selection, Ctrl+D first selects the word at the caret. For example, with occurrences 1 and 2 selected, Ctrl+K leaves 1 and 3 selected. Ctrl+D and Ctrl+K match literal text with the same capitalization, wrap at the end of the document and skip existing selections. If no unused match remains, the selection stays unchanged.
 
-**Ctrl+Alt+Up** adds a cursor above the topmost cursor. **Ctrl+Alt+Down** adds one below the bottommost cursor. Each new cursor becomes active. Short lines use the nearest available position and keep the preferred visual column for the next press. At the file boundary, the shortcut does nothing. F1 lists **Add Cursor Above** and **Add Cursor Below**.
+When adding a cursor above or below, the new cursor becomes active. Short lines use the nearest available position and keep the preferred visual column for the next press. At the file boundary, the shortcut does nothing.
 
-Press **Ctrl+Shift+L** or choose **Add Cursors to Line Ends** from F1 to place a cursor at the end of each selected line, including blank and partially selected lines. A selection ending at column 1 leaves that final line out. With no selection, the cursor moves to the current line's end.
+Add Cursors to Line Ends includes blank and partially selected lines. A selection ending at column 1 leaves that final line out. With no selection, the cursor moves to the current line's end.
 
-Typing, pasting, deleting, navigating and Shift selection apply at every cursor. Copy joins selections with line breaks. Paste inserts the same clipboard text at every cursor. Enter uses each line's own indentation. Overlapping selections merge. **Escape** keeps the active cursor. After Ctrl+D or Ctrl+K this is the most recently selected match. Clicking in the document, selecting all, inserting a snippet or jumping to a location also returns to one cursor. Each multi-cursor edit takes one undo step. Undo restores all cursors and selections from before the edit. Redo restores their positions after the edit, including any merged cursors.
+Typing, pasting, deleting, navigating and Shift selection apply at every cursor. Copy joins selections with line breaks. Paste inserts the same clipboard text at every cursor. Enter uses each line's own indentation. Overlapping selections merge. After Ctrl+D or Ctrl+K, the most recently selected match is active. Clicking in the document, selecting all, inserting a snippet or jumping to a location also returns to one cursor. Each multi-cursor edit takes one undo step. Undo restores all cursors and selections from before the edit. Redo restores their positions after the edit, including any merged cursors.
+
+### Indentation and line edits
 
 Enter copies the current line's leading tabs and spaces exactly, including mixed indentation. Splitting inside the indentation copies only the whitespace before the caret. Undo removes the newline and its automatic indentation together.
 
 Press Enter between adjacent braces in `{}` to expand the block. The caret lands on a new line indented one extra tab. The closing brace moves to its own line at the original indentation. Undo and redo treat the expansion as one edit.
 
-Alt+Up and Alt+Down move the selected lines together by one row. Alt+Shift+Up and Alt+Shift+Down duplicate them above or below. Both commands include partially selected lines and exclude a line if the selection ends at its start. With no selection they use the caret's line. The selection follows the moved block or the new copy, retaining its direction. One undo restores all original carets and selections.
+Line moves, duplications and deletions include partially selected lines. If the selection ends at column 1, the last line stays untouched. With no selection, these commands use the caret's line. The selection follows the moved block or the new copy, retaining its direction. One undo restores the original lines, carets and selections.
 
-With multiple carets, overlapping line ranges are handled once. Adjacent ranges move together but duplicate separately. When moving, a group at the document boundary stays put while other groups can move. Bookmarks follow moved lines. Function hints stay active until you release Alt. F1 also offers **Move Line Up**, **Move Line Down**, **Duplicate Line Above** and **Duplicate Line Below**.
+With multiple carets, overlapping line ranges are handled once. Adjacent ranges move together but duplicate separately. When moving, a group at the document boundary stays put while other groups can move. Bookmarks follow moved lines. Function hints stay active until you release Alt.
 
-Ctrl+X deletes every line touched by the selection, including partially selected lines. If the selection ends at the start of a line, that line stays. With no selection, Ctrl+X deletes the caret's line. F1 → Delete Line runs the same command. One undo restores all deleted lines and the original selection. In single-line palette fields, Ctrl+X still cuts the selection.
+### Caret movement
 
-Home skips leading spaces and tabs. If the caret is already at the first text character or the line is blank, Home moves to the start of the line. Shift+Home uses the same destinations while keeping the selection anchor fixed.
+On blank lines, Home moves to column 1. Shift+Home keeps the selection anchor fixed.
 
-Ctrl+Left and Ctrl+Right use the same word boundaries as Ctrl+Backspace and Ctrl+Delete. Hold Shift while moving to extend or shrink the selection. Unicode letters, digits and combining marks form words. Spaces and tabs form a separate group. Underscores, periods, other punctuation, symbols and line endings each count as one step. With a selection, either deletion shortcut deletes only the selected text.
+Word movement and deletion share the same boundaries. Unicode letters, digits and combining marks form words. Spaces and tabs form a separate group. Underscores, periods, other punctuation, symbols and line endings each count as one step. With a selection, either deletion shortcut deletes only the selected text.
 
-Ctrl+Up and Ctrl+Down look at the adjacent line in the direction of travel. If it is blank, the caret skips all consecutive blank lines and lands on the first line of text. If it contains text, the caret skips consecutive text lines and lands on the first blank line. Spaces and tabs alone count as blank. If there is no destination, the caret moves to the start or end of the document. The caret remembers its preferred column across short lines. Hold Shift to extend the selection from its original anchor.
+Ctrl+Up and Ctrl+Down look at the adjacent line in the direction of travel. If it is blank, the caret skips all consecutive blank lines and lands on the first line of text. If it contains text, the caret skips consecutive text lines and lands on the first blank line. Spaces and tabs alone count as blank. If there is no destination, the caret moves to the start or end of the document. The caret remembers its preferred column across short lines.
+
+### Saving and external changes
 
 A leading asterisk in the title marks unsaved edits. Canceling a save or encountering a save error keeps the document open. In Save As, type the desired extension in the filename. A path already open in another tab cannot be overwritten with Save As.
 

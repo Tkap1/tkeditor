@@ -21,7 +21,7 @@ static const struct {
 	{cmd_next_bookmark, L"Next Bookmark", L"Ctrl+Shift+C"},
 	{cmd_snippet, L"Insert Snippet", L"Ctrl+O"},
 	{cmd_python, L"Run Python Snippet", L""},
-	{cmd_new, L"New File", L""},
+	{cmd_new, L"New File", L"Ctrl+N"},
 	{cmd_save, L"Save", L"Ctrl+S"},
 	{cmd_as, L"Save As", L""},
 	{cmd_close, L"Close File", L"Ctrl+W"},
