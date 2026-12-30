@@ -176,7 +176,7 @@ In this example the document caret takes half a second to reach its new position
 
 Document carets are four pixels wide. Dialog input fields use a three-pixel caret.
 
-When `cursor_smoothness` is greater than zero, each moving caret leaves a continuous cyan trail that fades over 200 ms. The trail rounds bends between sampled positions and covers the full caret height during vertical movement. Adjacent sections share edges through turns, and the shader antialiases the outline while keeping text pixel-aligned. The trail stays connected during large jumps such as Page Down. Scrolling alone creates no trail.
+Dialog input fields use the same cursor width, color, blinking, and movement as the document. When `cursor_smoothness` is greater than zero, each moving caret leaves a continuous trail that fades over 200 ms. The trail rounds bends between sampled positions and covers the full caret height during vertical movement. Adjacent sections share edges through turns, and the shader antialiases the outline while keeping text pixel-aligned. The trail stays connected during large jumps such as Page Down. Scrolling alone creates no trail.
 
 ### Text colors
 

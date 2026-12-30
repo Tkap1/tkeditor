@@ -6,6 +6,8 @@ static const Snippet **choices;
 static int choice_count;
 static FileIndex files;
 static Document query;
+static CaretMotion query_motion;
+static BOOL reset_query_motion;
 static int query_left, results, selected, first_result;
 static Match *matches;
 
@@ -233,6 +235,7 @@ static void show_palette(enum Palette mode)
 	palette = mode;
 	query.cursor = query.length;
 	query_left = 0;
+	reset_query_motion = TRUE;
 	if (snippet_picker(mode)) refresh_snippets();
 	else if (mode == symbol_palette) { refresh_search(); reset_blink(); }
 	else filter_palette(FALSE);
@@ -544,7 +547,7 @@ static void paint_find(Layout p, int x)
 			cells_left,ui.muted,NULL);
 }
 
-static void paint_palette(void)
+static void paint_palette(double now, BOOL *moving)
 {
 	Layout p = palette_layout();
 	if (p.w < 4*pad+gpu.cw) return;
@@ -570,7 +573,9 @@ static void paint_palette(void)
 	int a = max(0, min(anchor,col)), b = min(p.cells, max(anchor,col));
 	if (a < b) draw_quad(x+a*gpu.cw,y,(b-a)*gpu.cw,gpu.ch,ui.selection,0);
 	label(x,y,query.length ? query.text+start : hint,p.cells,query.length ? text_color : muted,NULL);
-	if (blink && GetFocus() == window) draw_quad(x+col*gpu.cw,y,caret_width-1,gpu.ch,text_color,0);
+	paint_cursor(&query_motion,col,0,x,y,p.cells-1,now,
+		reset_query_motion || !cursor_smoothness || query_motion.x.target >= p.cells,GetFocus() == window,moving);
+	reset_query_motion = FALSE;
 	RECT thumb = scroll_thumb(p);
 	if (thumb.bottom > thumb.top) {
 		int width = thumb.right-thumb.left;

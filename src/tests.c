@@ -3072,6 +3072,19 @@ static void frame_loop_tests(void)
 	SetFocus(window);
 	assert(paint(400,200) && !animating);
 	assert(GetFocus() == window && motion_count == 1);
+	press_palette(TRUE);
+	assert(paint(400,200) && !animating);
+	type_query(L"abc");
+	assert(paint(400,200) && animating && query.cursor == 3);
+	assert(query_motion.x.from == 0 && query_motion.x.target == 3 && query_motion.trail_count == 1);
+	show_palette(line_palette);
+	assert(paint(400,200) && !animating && !query_motion.trail_count && query_motion.x.target == 0);
+	cursor_smoothness = 0;
+	type_query(L"1");
+	assert(paint(400,200) && !animating && query_motion.x.from == 1 && query_motion.x.target == 1);
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	cursor_smoothness = 0.1;
+	assert(paint(400,200) && !animating && cursor_motion->pos == doc.cursor);
 	// Use a controlled clock to separate the movement from the fade.
 	BOOL moving = FALSE;
 	move_caret(&doc,0,FALSE);
@@ -3207,14 +3220,14 @@ static void rendering(void)
 	destroy_document(&glyph);
 	draw_smooth_rect(300.25,120.5,2,gpu.ch,RGB(255,255,255),255);
 	CaretMotion trail = {.trail_count = 1, .trail = {{6,3,0.84}}};
-	paint_cursor_trail(&trail,(TrailPoint){0,3,1},1,1,240);
+	paint_cursor_trail(&trail,(TrailPoint){0,3,1},1,tab_height()+pad-gpu.ch,240);
 	// A page-sized jump with no intermediate samples and the view scrolled by 10 rows.
 	trail.trail[0] = (TrailPoint){0,8,0.9};
-	paint_cursor_trail(&trail,(TrailPoint){0,22,1},1,10,360);
+	paint_cursor_trail(&trail,(TrailPoint){0,22,1},1,tab_height()+pad-10*gpu.ch,360);
 	// Check the full height of the trail tip in both vertical directions.
 	for (int direction = -1; direction <= 1; direction += 2) {
 		trail.trail[0] = (TrailPoint){0,2+direction,0.9};
-		paint_cursor_trail(&trail,(TrailPoint){0,2,1},1,0,330+direction*10);
+		paint_cursor_trail(&trail,(TrailPoint){0,2,1},1,tab_height()+pad,330+direction*10);
 	}
 	// A 3:4 diagonal split at (125.5,145.5), with a five-pixel half width.
 	TrailSection a = {85.5,115.5,-3,4,1}, b = {125.5,145.5,-3,4,1}, c = {165.5,175.5,-3,4,1};

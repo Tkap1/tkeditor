@@ -306,6 +306,23 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 	return p;
 }
 
+typedef struct { double from, target, start; } Motion;
+typedef struct { double x, row, time; } TrailPoint;
+typedef struct {
+	Motion x, y;
+	int pos, column, row, trail_count;
+	TrailPoint trail[10]; // Include the fading tail and the final arrival sample.
+} CaretMotion;
+
+static void paint_cursor_point(double column, double y, int origin, int columns, BOOL moving)
+{
+	if ((blink || moving) && column >= 0 && column <= columns && y > -gpu.ch && y < gpu.height)
+		draw_smooth_rect(origin+column*gpu.cw,y,caret_width,gpu.ch,cursor_color,255);
+}
+
+static void paint_cursor(CaretMotion *m, int column, int row, int origin, double baseline,
+	int columns, double now, BOOL reset, BOOL visible, BOOL *moving);
+
 #include "palette.h"
 
 static int motion_count;
@@ -314,8 +331,7 @@ static void draw_caret(int pos, int origin, int y, int columns)
 {
 	if (motion_count || palette || !blink || GetFocus() != window) return;
 	int x = column_of(&doc,pos)+hint_offset(pos)-left;
-	if (x >= 0 && x <= columns)
-		draw_quad(origin+x*gpu.cw,y,caret_width,gpu.ch,cursor_color,0);
+	paint_cursor_point(x,y,origin,columns,FALSE);
 }
 
 static int paint_carets(int i, int begin, int end, int origin, int y, int columns)
@@ -338,13 +354,6 @@ static int paint_carets(int i, int begin, int end, int origin, int y, int column
 
 static int tab_height(void) { return gpu.ch+14; }
 
-typedef struct { double from, target, start; } Motion;
-typedef struct { double x, row, time; } TrailPoint;
-typedef struct {
-	Motion x, y;
-	int pos, column, row, trail_count;
-	TrailPoint trail[10]; // Include the fading tail and the final arrival sample.
-} CaretMotion;
 static CaretMotion *cursor_motion;
 static Motion scroll_motion;
 
@@ -385,12 +394,6 @@ static BOOL prepare_cursor_motion(void)
 	return TRUE;
 }
 
-static void paint_cursor_point(double x, double y, int origin, int columns, UINT opacity)
-{
-	if (opacity && x >= 0 && x <= columns && y > -1 && y <= rows+1)
-		draw_smooth_rect(origin+x*gpu.cw,tab_height()+pad+y*gpu.ch,caret_width,gpu.ch,cursor_color,opacity);
-}
-
 // Two passes of Chaikin corner cutting round turns while keeping both ends fixed.
 static void draw_trail(TrailSection *points, int count, int capacity)
 {
@@ -426,18 +429,18 @@ static void draw_trail(TrailSection *points, int count, int capacity)
 	if (length > 0) points[0].y -= gpu.ch*0.5*dy/length;
 	for (int i = 1; i < count; ++i) {
 		TrailSection a = points[i-1], b = points[i];
-		if (max(a.y,b.y) < tab_height()-gpu.ch || min(a.y,b.y) > gpu.height+gpu.ch) continue;
+		if (max(a.y,b.y) < -gpu.ch || min(a.y,b.y) > gpu.height+gpu.ch) continue;
 		draw_strip(a,b,i == 1,i == count-1,1.6,cursor_color == default_cursor ? RGB(45,180,255) : cursor_color,0.25);
 		draw_strip(a,b,i == 1,i == count-1,1,cursor_color == default_cursor ? RGB(90,222,255) : cursor_color,0.85);
 	}
 }
 
-static void paint_cursor_trail(CaretMotion *m, TrailPoint head, double now, double view, int origin)
+static void paint_cursor_trail(CaretMotion *m, TrailPoint head, double now, double baseline, int origin)
 {
 	const double lifetime = 0.2;
 	double fade = 1-(now-head.time)/lifetime;
 	TrailSection points[4*(_countof(m->trail)+1)];
-	points[0] = (TrailSection){origin+head.x*gpu.cw+caret_width*0.5,tab_height()+pad+(head.row-view+0.5)*gpu.ch,0,0,fade};
+	points[0] = (TrailSection){origin+head.x*gpu.cw+caret_width*0.5,baseline+(head.row+0.5)*gpu.ch,0,0,fade};
 	int count = 1;
 	for (int i = 0; i < m->trail_count; ++i) {
 		if (fade <= 0) { m->trail_count = i; break; }
@@ -459,6 +462,31 @@ static void paint_cursor_trail(CaretMotion *m, TrailPoint head, double now, doub
 	if (count > 1) draw_trail(points,count,_countof(points));
 }
 
+static void paint_cursor(CaretMotion *m, int column, int row, int origin, double baseline,
+	int columns, double now, BOOL reset, BOOL visible, BOOL *moving)
+{
+	BOOL traveling = FALSE;
+	double x = interpolate(&m->x,column,now,cursor_smoothness,reset,&traveling);
+	double line = interpolate(&m->y,row,now,cursor_smoothness,reset,&traveling);
+	if (traveling) *moving = TRUE;
+	if (reset || !visible) m->trail_count = 0;
+	if (!visible) return;
+	// Keep the final point's timestamp fixed so the entire trail fades at rest.
+	TrailPoint head = {x,line,now};
+	BOOL arrived = !traveling && m->trail_count && (m->trail[0].x != x || m->trail[0].row != line);
+	if (arrived || (traveling && (!m->trail_count || now-m->trail[0].time >= 0.025))) {
+		if (m->trail_count == (int)_countof(m->trail)) --m->trail_count;
+		memmove(m->trail+1,m->trail,m->trail_count*sizeof(TrailPoint));
+		m->trail[0] = head;
+		++m->trail_count;
+	}
+	if (m->trail_count) {
+		paint_cursor_trail(m,traveling ? head : m->trail[0],now,baseline,origin);
+		if (m->trail_count) *moving = TRUE;
+	}
+	paint_cursor_point(x,baseline+line*gpu.ch,origin,columns,traveling || m->trail_count);
+}
+
 static void paint_moving_carets(double now, double view, int origin, int columns, BOOL reset, BOOL *moving)
 {
 	static unsigned long long revision;
@@ -475,26 +503,8 @@ static void paint_moving_carets(double now, double view, int origin, int columns
 			m->column = column_of(&doc,pos);
 			m->row = row_of(&doc,pos);
 		}
-		BOOL traveling = FALSE;
-		double x = interpolate(&m->x,m->column-left,now,cursor_smoothness,reset,&traveling);
-		double row = interpolate(&m->y,m->row,now,cursor_smoothness,reset,&traveling);
-		if (traveling) *moving = TRUE;
-		if (reset || !visible) m->trail_count = 0;
-		if (!visible) continue;
-		// Keep the final point's timestamp fixed so the entire trail fades at rest.
-		TrailPoint head = {x,row,now};
-		BOOL arrived = !traveling && m->trail_count && (m->trail[0].x != x || m->trail[0].row != row);
-		if (arrived || (traveling && (!m->trail_count || now-m->trail[0].time >= 0.025))) {
-			if (m->trail_count == (int)_countof(m->trail)) --m->trail_count;
-			memmove(m->trail+1,m->trail,m->trail_count*sizeof(TrailPoint));
-			m->trail[0] = head;
-			++m->trail_count;
-		}
-		if (m->trail_count) {
-			paint_cursor_trail(m,traveling ? head : m->trail[0],now,view,origin);
-			if (m->trail_count) *moving = TRUE;
-		}
-		if (blink || traveling || m->trail_count) paint_cursor_point(x,row-view,origin,columns,255);
+		paint_cursor(m,m->column-left,m->row,origin,tab_height()+pad-view*gpu.ch,
+			columns,now,reset,visible,moving);
 	}
 }
 
@@ -627,10 +637,10 @@ static BOOL paint(int width, int height)
 		if (!caret_count && row == caret_row) draw_caret(doc.cursor,origin,y,columns);
 	}
 	if (motion_count) paint_moving_carets(now,view,origin,columns,reset_cursors,&moving);
-	animating = moving;
 	draw_quad(origin-pad, 0, 1, height, RGB(43,50,62), 0);
 	paint_tabs(width);
-	if (palette) paint_palette();
+	if (palette) paint_palette(now,&moving);
+	animating = moving;
 	flush_batch();
 	return SUCCEEDED(gpu.frame_error);
 }
