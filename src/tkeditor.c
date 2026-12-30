@@ -156,6 +156,8 @@ static void check_settings(void)
 	foreground_color = color_setting(g->foreground,l->foreground,default_ink);
 	background_color = color_setting(g->background,l->background,default_background);
 	cursor_color = color_setting(g->cursor,l->cursor,default_cursor);
+	extend_comments = (settings[1].extend_comments ? settings[1].extend_comments :
+		settings[0].extend_comments) != extension_off;
 	selection_color = tint_background(RGB(71,130,200),50);
 	refresh_dialog_colors();
 	double offset = number_setting(settings[0].scroll_offset,settings[1].scroll_offset);
@@ -274,6 +276,7 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 	int hint = d == &doc ? hint_index(begin) : hints.count;
 	UINT mask = glyph_mask(background_color);
 	const UINT *colors = NULL;
+	UINT extension = CLR_INVALID;
 	for (; p <= end && col <= scroll+columns; p = following(d, p)) {
 		while (hint < hints.count && hints.items[hint].pos == p) {
 			ArgumentHint *h = &hints.items[hint++];
@@ -292,7 +295,7 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 			if (c != ' ' && c != '\t') {
 				if (first < 0) {
 					first = p;
-					colors = highlight_line(d,row,first-begin,columns+1);
+					colors = highlight_line(d,row,first-begin,columns+1,&extension);
 				}
 				UINT key = c | mask;
 				if (IS_HIGH_SURROGATE(c)) key |= (UINT)d->text[p+1] << 16;
@@ -300,6 +303,15 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 			}
 		}
 		col = next;
+	}
+	if (extend_comments && p == end && end > begin) {
+		// The comment itself may be entirely left of the viewport.
+		if (first < 0 && scroll) highlight_line(d,row,end-begin,0,&extension);
+		if (extension != CLR_INVALID) {
+			int last = d == &doc ? (gpu.width-origin-1)/cw : columns;
+			for (int x = max(0,col-scroll+1); x <= last; ++x)
+				draw_quad(origin+x*cw,y,cw,ch,extension,'-' | mask);
+		}
 	}
 	if (p == end && col >= scroll && end >= a && end < b)
 		draw_quad(origin+(col-scroll)*cw, y, cw, ch, selection_color, 0);

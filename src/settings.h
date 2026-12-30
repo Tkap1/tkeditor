@@ -62,6 +62,7 @@ typedef struct {
 	InheritedConflict *inherited;
 	int inherited_count;
 	int error_line, count, indentation_display_size;
+	enum { inherit_extension, extension_on, extension_off } extend_comments;
 	NumberSetting scroll_offset, cursor_smoothness, scroll_smoothness;
 	ColorRule *rules;
 	ColorSettings colors;
@@ -95,6 +96,7 @@ static BOOL overridden_snippet(int layer, int index)
 }
 
 static BOOL shared_settings;
+static BOOL extend_comments = TRUE;
 static UINT *line_colors;
 static int color_capacity;
 
@@ -173,6 +175,7 @@ static void free_rules(Settings *s)
 	free_blacklist(&s->blacklist);
 	s->keys = (Keymap){0};
 	s->indentation_display_size = 0;
+	s->extend_comments = inherit_extension;
 	s->scroll_offset = s->cursor_smoothness = s->scroll_smoothness = (NumberSetting){0};
 }
 
@@ -265,6 +268,13 @@ static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 		return parse_color(p,&color->value);
 	}
 	p = spaces(p);
+	if (!wcscmp(key,L"extend_comments")) {
+		if (!wcsncmp(p,L"true",4)) { s->extend_comments = extension_on; p += 4; }
+		else if (!wcsncmp(p,L"false",5)) { s->extend_comments = extension_off; p += 5; }
+		else return FALSE;
+		p = spaces(p);
+		return *p == ';' && !*spaces(p+1);
+	}
 	int id = command_id(key);
 	if (id) return bind_keys(&s->keys,id,p,line);
 	BOOL folder = !wcscmp(key,L"add_blacklist_folder");
@@ -517,6 +527,7 @@ static void apply_settings(Settings *s, Settings *next)
 	s->scroll_offset = next->scroll_offset;
 	s->cursor_smoothness = next->cursor_smoothness;
 	s->scroll_smoothness = next->scroll_smoothness;
+	s->extend_comments = next->extend_comments;
 	s->snippets = next->snippets;
 	s->snippet_count = next->snippet_count;
 }
@@ -605,10 +616,11 @@ static int skip_quoted(const wchar_t *text, int i, int length)
 // Consume one token at a time so delimiters inside a token have no effect.
 // Only block comments carry over to the next physical line.
 static BOOL scan_syntax(const wchar_t *text, int length, CommentStyle style, BOOL block, int start,
-	TextColor string, TextColor comment)
+	TextColor string, TextColor comment, UINT *extension)
 {
 	const wchar_t *marker = line_comment_marker(style);
 	BOOL blocks = style == slash_comments || style == sql_comments;
+	int comment_end = 0;
 	for (int i = 0; i < length;) {
 		int a = i;
 		TextColor color = comment;
@@ -617,8 +629,9 @@ static BOOL scan_syntax(const wchar_t *text, int length, CommentStyle style, BOO
 			while (i < length && !(text[i] == '*' && text[i+1] == '/')) ++i;
 			block = i >= length;
 			if (!block) i = min(i+2,length);
+			comment_end = i;
 		} else if (text[i] == marker[0] && (!marker[1] || text[i+1] == marker[1])) {
-			i = length;
+			comment_end = i = length;
 		} else if (text[i] == '"' || text[i] == '\'') {
 			color = string;
 			i = skip_quoted(text,i,length);
@@ -628,6 +641,10 @@ static BOOL scan_syntax(const wchar_t *text, int length, CommentStyle style, BOO
 		}
 		if (color.set)
 			for (int j = max(a,start); j < i; ++j) line_colors[j-start] = color.value;
+	}
+	if (extension && comment_end) {
+		while (comment_end < length && (text[comment_end] == ' ' || text[comment_end] == '\t')) ++comment_end;
+		if (comment_end == length) *extension = comment.set ? comment.value : foreground_color;
 	}
 	return block;
 }
@@ -646,23 +663,28 @@ static BOOL in_block_comment(Document *d, int row)
 		int i = d->scanned_lines++, begin = d->lines[i];
 		BOOL block = i && d->block_comments[i-1];
 		d->block_comments[i] = (BYTE)scan_syntax(d->text+begin,line_end(d,i)-begin,
-			d->comments,block,0,(TextColor){0},(TextColor){0});
+			d->comments,block,0,(TextColor){0},(TextColor){0},NULL);
 	}
 	return row && d->block_comments[row-1];
 }
 
 // Match the complete line for anchors and lookaround. Keep colors only for
 // the visible slice, including space for two UTF-16 units per glyph.
-static const UINT *highlight_line(Document *d, int row, int start, int columns)
+static const UINT *highlight_line(Document *d, int row, int start, int columns, UINT *extension)
 {
+	if (extension) *extension = CLR_INVALID;
 	TextColor string = settings[1].colors.string.set ? settings[1].colors.string : settings[0].colors.string;
 	TextColor comment = settings[1].colors.comment.set ? settings[1].colors.comment : settings[0].colors.comment;
 	if (string.value == CLR_INVALID) string.value = foreground_color;
 	if (comment.value == CLR_INVALID) comment.value = foreground_color;
-	if (!string.set && !comment.set && !settings[0].count && !settings[1].count) return NULL;
 	const wchar_t *text = d->text+d->lines[row];
 	int length = line_end(d,row)-d->lines[row];
 	int count = min(length-start, 2*columns);
+	if (!extend_comments || start+count < length) extension = NULL;
+	if (!count || (!string.set && !comment.set && !settings[0].count && !settings[1].count)) {
+		if (extension) scan_syntax(text,length,d->comments,in_block_comment(d,row),length,string,comment,extension);
+		return NULL;
+	}
 	if (count > color_capacity) {
 		UINT *colors = realloc(line_colors, 2*columns*sizeof(UINT));
 		if (!colors) return NULL;
@@ -687,7 +709,7 @@ static const UINT *highlight_line(Document *d, int row, int start, int columns)
 			uregex_setText(rule.regex, L"", 0, &status);
 		}
 	}
-	if (string.set || comment.set)
-		scan_syntax(text,start+count,d->comments,in_block_comment(d,row),start,string,comment);
+	if (string.set || comment.set || extension)
+		scan_syntax(text,start+count,d->comments,in_block_comment(d,row),start,string,comment,extension);
 	return line_colors;
 }

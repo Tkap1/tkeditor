@@ -2437,32 +2437,32 @@ static void syntax_colors(void)
 	assert(init_document(&sample,source,_countof(source)-1));
 	write_rules(0,L"string: 0xCE9178;\ncomment: 0x00CC00;\n\"return\": 0xFF0000;");
 	const UINT orange = RGB(206,145,120), green = RGB(0,204,0), red = RGB(255,0,0);
-	const UINT *colors = highlight_line(&sample,3,0,30);
+	const UINT *colors = highlight_line(&sample,3,0,30,NULL);
 	assert(colors[0] == green && colors[1] == green && colors[2] == default_ink);
 	assert(colors[3] == red && colors[10] == orange && colors[12] == orange);
-	colors = highlight_line(&sample,0,0,60);
+	colors = highlight_line(&sample,0,0,60,NULL);
 	int semi = (int)(wcschr(source,';')-source);
 	assert(colors[0] == red && colors[semi] == default_ink);
 	for (int i = 7; i < semi; ++i) assert(colors[i] == orange);
 	for (int i = semi+2; i < line_end(&sample,0); ++i) assert(colors[i] == green);
-	colors = highlight_line(&sample,0,14,1);
+	colors = highlight_line(&sample,0,14,1,NULL);
 	assert(colors[0] == orange && colors[1] == orange);
-	colors = highlight_line(&sample,1,0,8);
+	colors = highlight_line(&sample,1,0,8,NULL);
 	assert(colors[1] == orange && colors[4] == green);
-	assert(highlight_line(&sample,2,0,10)[0] == green);
+	assert(highlight_line(&sample,2,0,10,NULL)[0] == green);
 	int pos = sample.lines[1]+4;
 	assert(replace_range(&sample,pos,pos+2,L"",0));
-	assert(highlight_line(&sample,2,0,10)[0] == red);
+	assert(highlight_line(&sample,2,0,10,NULL)[0] == red);
 	history(&sample,FALSE);
-	assert(highlight_line(&sample,2,0,10)[0] == green);
+	assert(highlight_line(&sample,2,0,10,NULL)[0] == green);
 	write_rules(1,L"comment: null;\n\"return\": 0x0000FF;");
-	colors = highlight_line(&sample,3,0,30);
+	colors = highlight_line(&sample,3,0,30,NULL);
 	assert(colors[0] == default_ink && colors[3] == RGB(0,0,255) && colors[12] == orange);
 	write_rules(1,L"string: 0x000000;");
-	colors = highlight_line(&sample,3,0,30);
+	colors = highlight_line(&sample,3,0,30,NULL);
 	assert(colors[0] == green && colors[12] == RGB(0,0,0));
 	write_rules(1,L"string: 0x123;");
-	assert(settings[1].error_line && highlight_line(&sample,0,0,60)[7] == RGB(0,0,0));
+	assert(settings[1].error_line && highlight_line(&sample,0,0,60,NULL)[7] == RGB(0,0,0));
 	assert(DeleteFileW(settings[1].file));
 	check_settings();
 	assert(comment_style(L"src\\main.CPP") == slash_comments);
@@ -2475,22 +2475,57 @@ static void syntax_colors(void)
 	assert(comment_style(L"test.lua") == dash_comments);
 	const wchar_t operators[] = L"/*\n\"#\" // 2 # return";
 	assert(replace_range(&sample,0,sample.length,operators,_countof(operators)-1));
-	assert(highlight_line(&sample,1,0,30)[0] == green);
+	assert(highlight_line(&sample,1,0,30,NULL)[0] == green);
 	wchar_t name[MAX_PATH];
 	swprintf_s(name,MAX_PATH,L"build\\syntax-%lu.PY",GetCurrentProcessId());
 	FileVersion saved;
 	assert(!save_version(&sample,name,NULL,&saved));
 	assert(sample.comments == hash_comments && !sample.scanned_lines);
-	colors = highlight_line(&sample,1,0,30);
+	colors = highlight_line(&sample,1,0,30,NULL);
 	assert(colors[1] == orange && colors[4] == default_ink && colors[9] == green && colors[11] == green);
 	assert(!load_file(&sample,name) && sample.comments == hash_comments);
 	assert(DeleteFileW(name));
 	sample.comments = comment_style(L"query.sql");
 	assert(replace_range(&sample,0,sample.length,L"'--' -- return",14));
-	colors = highlight_line(&sample,0,0,20);
+	colors = highlight_line(&sample,0,0,20,NULL);
 	assert(colors[1] == orange && colors[5] == green && colors[8] == green);
 	destroy_document(&sample);
 	puts("String and comment colors, clipping, cache invalidation and overrides passed");
+}
+
+static void comment_extensions(void)
+{
+	const wchar_t source[] = L"// hi\n\"// hi\"\nx; /* hi */  \n/* hi */ x;\n# hi\n-- hi\n/* start\nmiddle\n*/";
+	Document sample;
+	assert(init_document(&sample,source,_countof(source)-1));
+	write_rules(0,L"comment: 0x123456;");
+	write_rules(1,L"extend_comments: false;");
+	UINT ink;
+	highlight_line(&sample,0,0,20,&ink);
+	assert(ink == CLR_INVALID);
+	write_rules(1,L"extend_comments: true;");
+	write_rules(1,L"extend_comments: maybe;");
+	assert(settings[1].error_line == 1 && extend_comments);
+	for (int row = 0; row < sample.count; ++row) {
+		sample.comments = row == 4 ? hash_comments : row == 5 ? dash_comments : slash_comments;
+		highlight_line(&sample,row,0,20,&ink);
+		assert(ink == (row == 1 || row == 3 ? CLR_INVALID : RGB(18,52,86)));
+	}
+	assert(DeleteFileW(settings[1].file));
+	write_rules(0,L"extend_comments: false;");
+	assert(!extend_comments);
+	write_rules(0,L"");
+	assert(extend_comments && paint(400,200) && !gpu.used);
+	// Five characters, one visual space, then dashes in cells 6 through 11.
+	paint_line(&sample,0,0,0,0,11,0,0);
+	assert(gpu.used == 4+6 && gpu.batch[4].color == (foreground_color | 0xff000000u));
+	assert(gpu.keys[1+'-'%1023] == '-'+1);
+	flush_batch();
+	paint_line(&sample,0,0,0,12,11,0,0);
+	assert(gpu.used == 12 && !wcscmp(sample.text,source) && sample.revision == sample.saved);
+	flush_batch();
+	destroy_document(&sample);
+	puts("Visual comment extensions, syntax, horizontal scrolling and overrides passed");
 }
 
 static void wait_settings_message(WPARAM layer)
@@ -2694,7 +2729,7 @@ static void editor_color_tests(void)
 	Document sample;
 	const wchar_t text[] = L"foo \"x\" // x";
 	assert(init_document(&sample,text,_countof(text)-1));
-	const UINT *colors = highlight_line(&sample,0,0,sample.length);
+	const UINT *colors = highlight_line(&sample,0,0,sample.length,NULL);
 	assert(colors);
 	for (int i = 0; i < sample.length; ++i) assert(colors[i] == 0);
 	destroy_document(&sample);
@@ -2731,6 +2766,7 @@ static void color_settings(void)
 	assert(settings[0].colors.foreground.set && foreground_color == default_ink);
 	assert(settings[0].colors.background.set && background_color == default_background);
 	assert(settings[0].colors.cursor.set && cursor_color == default_cursor);
+	assert(settings[0].extend_comments == extension_on && extend_comments);
 	assert(!ui.mask && ui.panel == RGB(38,41,46) && ui.input == RGB(56,60,67));
 	assert(ui.text == RGB(235,239,245) && ui.muted == RGB(162,174,189));
 	assert(ui.selection == RGB(8,68,109) && ui.match == RGB(87,193,255));
@@ -2742,6 +2778,7 @@ static void color_settings(void)
 	startup_binding_tests();
 	scroll_settings();
 	syntax_colors();
+	comment_extensions();
 	editor_color_tests();
 	Document sample;
 	assert(init_document(&sample,L"return break return",19));
@@ -2759,30 +2796,30 @@ static void color_settings(void)
 	assert(!wcscmp(mixed.text, L" \t  \tx") && mixed.revision == mixed.saved);
 	destroy_document(&mixed);
 	assert(settings[0].count == 2);
-	const UINT *colors = highlight_line(&sample, 0, 0, 19);
+	const UINT *colors = highlight_line(&sample, 0, 0, 19,NULL);
 	assert(colors[0] == RGB(255,0,0) && colors[6] == default_ink &&
 		colors[7] == RGB(255,0,0) && colors[18] == RGB(255,0,0));
 	write_rules(1, L"\"break\": null;");
 	assert(tab_width == 2);
-	colors = highlight_line(&sample, 0, 0, 19);
+	colors = highlight_line(&sample, 0, 0, 19,NULL);
 	assert(colors[7] == default_ink && colors[13] == RGB(255,0,0));
 	write_rules(1, L"\"\\bbreak\\b\": 0x12ab34;\n\"ak\": null;");
-	colors = highlight_line(&sample, 0, 8, 4);
+	colors = highlight_line(&sample, 0, 8, 4,NULL);
 	assert(colors[0] == RGB(18,171,52) && colors[2] == default_ink);
 	write_rules(1, L"\"return\": null;\n\"[\": 0xFFFFFF;");
 	assert(settings[1].error_line == 2);
-	colors = highlight_line(&sample, 0, 0, 19);
+	colors = highlight_line(&sample, 0, 0, 19,NULL);
 	assert(colors[0] == RGB(255,0,0) && colors[7] == RGB(18,171,52));
 	write_rules(1, L"\"break\": 0x12;");
 	assert(settings[1].error_line == 1);
 	write_rules(1, L"indentation_display_size: 8;\n\"(?=r)\": 0x000000;\n\"break\": 0x0000FF;");
 	assert(tab_width == 8);
 	assert(!settings[1].error_line);
-	colors = highlight_line(&sample, 0, 0, 19);
+	colors = highlight_line(&sample, 0, 0, 19,NULL);
 	assert(colors[0] == RGB(255,0,0) && colors[7] == RGB(0,0,255));
 	assert(DeleteFileW(settings[1].file));
 	check_settings();
-	assert(!settings[1].count && highlight_line(&sample, 0, 0, 19)[7] == RGB(255,0,0));
+	assert(!settings[1].count && highlight_line(&sample, 0, 0, 19,NULL)[7] == RGB(255,0,0));
 	destroy_document(&sample);
 	assert(tab_width == 2);
 	puts("Tab width, mixed indentation and settings inheritance passed");
@@ -3523,7 +3560,7 @@ static void rendering(void)
 	font_size_tests();
 	assert(DeleteFileW(settings[0].file));
 	check_settings();
-	assert(!highlight_line(&doc, 0, 0, 1));
+	assert(!highlight_line(&doc, 0, 0, 1,NULL));
 	assert(tab_width == default_tab_width);
 	free(line_colors);
 	paint(600, 300);

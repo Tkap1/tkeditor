@@ -21,6 +21,7 @@ add_symbol: "\benum\s+\w+";
 "return|break": 0xFF0000;
 string: 0xCE9178;
 comment: 0x00CC00;
+extend_comments: true;
 
 # F1 > Run Python Snippet. The hotkey line is optional.
 "python_Uppercase selection": """

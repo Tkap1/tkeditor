@@ -83,7 +83,7 @@ Use Windows 10 or 11 with the system ICU library (`icu.dll`), Visual Studio 2022
 .\tkeditor.exe
 ```
 
-The `src/` directory contains the editor's C source, headers, tests, shaders, resource script and icon. Run `build.bat` from the project root. The script uses the current Visual Studio developer environment or locates one with `vswhere`. It writes generated shader headers and build outputs to `build/`. The Windows SDK resource compiler embeds `src/tkeditor.ico` and the root `.tkeditor.example` template through `src/tkeditor.rc`. After the build and any requested tests succeed, the script copies `tkeditor.exe` to the project root. The executable needs no external icon, shader files or font atlas.
+The `src/` directory contains the editor's C source, headers, tests, shaders, resource script and icon. Run `build.bat` from the project root. The script uses the current Visual Studio developer environment or locates one with `vswhere`. It writes generated shader headers and build outputs to `build/`. The Windows SDK resource compiler embeds the T icon (`src/tkeditor.ico`, ten sizes from 16 to 256 pixels) and the root `.tkeditor.example` template through `src/tkeditor.rc`. After the build and any requested tests succeed, the script copies `tkeditor.exe` to the project root. The executable needs no external icon, shader files or font atlas.
 
 Run `.\build.bat test` to rebuild and run the tests. They exercise range edits, selection restoration, undo branches, line indexing across 5,000 edits, tabs and surrogate pairs. A hidden Win32 window receives keyboard input. The tests read rendered glyphs back from Direct3D and check resizing. Native dialogs and the system clipboard still require manual testing.
 
@@ -196,7 +196,10 @@ Set built-in string and comment colors in either settings file. These colors tak
 ```text
 string: 0xCE9178;
 comment: 0x00CC00;
+extend_comments: true;
 ```
+
+By default, the editor draws a space and a row of hyphens after a comment that ends the line, up to the right edge of the editor or search preview. These marks use the comment color and never enter the document, selection, clipboard, or saved file. Set `extend_comments: false;` to hide them.
 
 The editor recognizes single and double quotes and backslash escapes. Comment markers inside quotes stay part of the string, and quotes inside comments stay part of the comment. The editor uses the filename of each open or previewed file and updates the syntax after Save As.
 

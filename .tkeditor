@@ -8,6 +8,7 @@ cursor_color: 0x76D8E8;
 # Use null to restore the default text color.
 string: 0xCE9178;
 comment: 0x00CC00;
+extend_comments: true;
 "return|break|continue|goto": 0xAA55AA;
 indentation_display_size: 2;
 scroll_offset: 0.5;
