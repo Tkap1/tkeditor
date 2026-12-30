@@ -2547,6 +2547,37 @@ static void startup_binding_tests(void)
 	puts("Startup shortcut conflicts within and across settings files passed");
 }
 
+static void editor_color_tests(void)
+{
+	write_rules(0,L"background_color: 0xffffff;\nforeground_color: 0x000000;");
+	assert(ui.mask == light_background_mask && ui.text == 0);
+	assert(ui.panel == RGB(237,237,237) && ui.input == RGB(221,221,221));
+	assert(GetRValue(ui.muted) < 100 && GetRValue(ui.thumb) < 140);
+	assert(GetBValue(ui.selection) > GetRValue(ui.selection) && GetRValue(ui.selection) > 160);
+	write_rules(1,L"background_color: 0xfff0cc;");
+	assert(GetRValue(ui.panel) > GetBValue(ui.panel) && ui.text == 0);
+	assert(DeleteFileW(settings[1].file));
+	check_settings();
+	assert(ui.panel == RGB(237,237,237));
+	write_rules(0,L"foreground_color: 0x010203;\nbackground_color: 0x040506;\ncursor_color: 0x070809;\n"
+		L"\"foo\": null;\nstring: null;\ncomment: null;");
+	assert(foreground_color == RGB(1,2,3) && background_color == RGB(4,5,6) && cursor_color == RGB(7,8,9));
+	write_rules(1,L"foreground_color: 0x000000;\nbackground_color: null;");
+	assert(!foreground_color && background_color == default_background && cursor_color == RGB(7,8,9));
+	write_rules(1,L"foreground_color: 0xffffff;\ncursor_color: 0x123;");
+	assert(settings[1].error_line == 2 && !foreground_color && cursor_color == RGB(7,8,9));
+	Document sample;
+	const wchar_t text[] = L"foo \"x\" // x";
+	assert(init_document(&sample,text,_countof(text)-1));
+	const UINT *colors = highlight_line(&sample,0,0,sample.length);
+	assert(colors);
+	for (int i = 0; i < sample.length; ++i) assert(colors[i] == 0);
+	destroy_document(&sample);
+	assert(DeleteFileW(settings[1].file));
+	check_settings();
+	assert(foreground_color == RGB(1,2,3) && background_color == RGB(4,5,6));
+}
+
 static void color_settings(void)
 {
 	init_settings(L"");
@@ -2571,6 +2602,13 @@ static void color_settings(void)
 	assert(!ensure_global_settings());
 	assert(!load_file(&generated,settings[0].file) && !load_file(&example,L".tkeditor.example"));
 	assert(generated.length && !wcscmp(generated.text,example.text));
+	check_settings();
+	assert(settings[0].colors.foreground.set && foreground_color == default_ink);
+	assert(settings[0].colors.background.set && background_color == default_background);
+	assert(settings[0].colors.cursor.set && cursor_color == default_cursor);
+	assert(!ui.mask && ui.panel == RGB(38,41,46) && ui.input == RGB(56,60,67));
+	assert(ui.text == RGB(235,239,245) && ui.muted == RGB(162,174,189));
+	assert(ui.selection == RGB(8,68,109) && ui.match == RGB(87,193,255));
 	assert(GetFileAttributesW(settings[1].file) == INVALID_FILE_ATTRIBUTES);
 	destroy_document(&generated);
 	destroy_document(&example);
@@ -2579,6 +2617,7 @@ static void color_settings(void)
 	startup_binding_tests();
 	scroll_settings();
 	syntax_colors();
+	editor_color_tests();
 	Document sample;
 	assert(init_document(&sample,L"return break return",19));
 	write_rules(0, L"indentation_display_size: 2;\n# keywords\r\n\"return|break\": 0xFF0000;\r\n\"^M$\": 0xFF0000;");
@@ -3151,6 +3190,21 @@ static void rendering(void)
 	press_ctrl('X',TRUE);
 	paint(400, 200);
 	assert(gpu.target);
+	// Render the same glyph on both backgrounds in one batch.
+	int sample_y = tab_height()+pad;
+	Document glyph;
+	assert(init_document(&glyph,L"g",1));
+	UINT old_bg = background_color, old_fg = foreground_color;
+	for (int light = 0; light <= 1; ++light) {
+		int x = 200+light*gpu.cw;
+		background_color = light ? 0xffffff : 0;
+		foreground_color = light ? 0 : 0xffffff;
+		draw_quad(x,sample_y,gpu.cw,gpu.ch,background_color,0);
+		paint_line(&glyph,0,x,sample_y,0,1,0,0);
+	}
+	background_color = old_bg;
+	foreground_color = old_fg;
+	destroy_document(&glyph);
 	draw_smooth_rect(300.25,120.5,2,gpu.ch,RGB(255,255,255),255);
 	CaretMotion trail = {.trail_count = 1, .trail = {{6,3,0.84}}};
 	paint_cursor_trail(&trail,(TrailPoint){0,3,1},1,1,240);
@@ -3169,6 +3223,10 @@ static void rendering(void)
 	// Double back at a steep angle, as when moving between uneven lines.
 	TrailSection turn[12] = {{208,116,0,0,0.6},{300,150,0,0,0.6},{208,184,0,0,0.6}};
 	draw_trail(turn,3,_countof(turn));
+	// White backing makes both stair-stepping and opaque shadows visible.
+	draw_quad(8,128,80,68,0xffffff,0);
+	draw_rounded_rect(24,148,48,32,12,0x64000000u,10);
+	rounded_box(24,144,48,32,12,0);
 	flush_batch();
 	ID3D11Resource *back;
 	ID3D11RenderTargetView_GetResource(gpu.target, &back);
@@ -3183,11 +3241,31 @@ static void rendering(void)
 	D3D11_MAPPED_SUBRESOURCE map;
 	assert(SUCCEEDED(ID3D11DeviceContext_Map(gpu.ctx, (ID3D11Resource*)copy, 0, D3D11_MAP_READ, 0, &map)));
 	int origin = text_origin();
+	// Compare the composited pixels to GDI drawing directly onto each background.
+	for (int light = 0; light <= 1; ++light) {
+		RECT bounds = {0,0,gpu.cw,gpu.ch};
+		SetTextColor(gpu.atlas.dc,light ? 0 : 0xffffff);
+		SetBkColor(gpu.atlas.dc,light ? 0xffffff : 0);
+		assert(ExtTextOutW(gpu.atlas.dc,0,1,ETO_OPAQUE,&bounds,L"g",1,NULL));
+		GdiFlush();
+		for (int y = 0; y < gpu.ch; ++y) {
+			BYTE *line = (BYTE*)map.pData+(sample_y+y)*map.RowPitch+(200+light*gpu.cw)*4;
+			for (int x = 0; x < gpu.cw; ++x)
+				assert(line[x*4] == ((BYTE*)gpu.atlas.pixels)[(y*gpu.cw+x)*4]);
+		}
+	}
 	BYTE *ribbon = (BYTE*)map.pData+(tab_height()+pad+gpu.ch/2)*map.RowPitch+10*4;
 	assert(ribbon[2] == 255 && ribbon[1] == 191 && ribbon[0] == 73);
 	press_ctrl('X',TRUE);
 	assert(!doc.bookmarks.count);
 	BYTE *diagonal = (BYTE*)map.pData+145*map.RowPitch+125*4;
+	BYTE *corner_row = (BYTE*)map.pData+144*map.RowPitch+24*4;
+	assert(corner_row[8*4] > 50 && corner_row[8*4] < 180);
+	assert(corner_row[7*4] > corner_row[8*4] && corner_row[8*4] > corner_row[9*4]);
+	assert(corner_row[12*4] == 0);
+	BYTE *shadow = (BYTE*)map.pData+176*map.RowPitch+48*4;
+	assert(shadow[0] > 150 && shadow[0] < shadow[4*map.RowPitch]);
+	assert(shadow[4*map.RowPitch] < shadow[10*map.RowPitch] && shadow[14*map.RowPitch] == 255);
 	assert(diagonal[0] == 255 && diagonal[-4] == 255 && diagonal[4] == 255);
 	BYTE *side = diagonal+4*map.RowPitch-3*4;
 	assert(side[0] > 110 && side[0] < 170);
@@ -3231,12 +3309,26 @@ static void rendering(void)
 	BYTE *baseline = malloc(desc.Width*desc.Height*4);
 	assert(baseline);
 	int caret_x = origin+gpu.cw;
+	write_rules(1,L"background_color: 0x123456;\ncursor_color: 0xABCDEF;\nforeground_color: 0x00FF00;\n\"^M$\": null;");
 	for (int frame = 0; frame < 32; ++frame) {
 		SendMessageW(window, WM_TIMER, 1, 0);
 		assert(paint(desc.Width, desc.Height));
 		ID3D11DeviceContext_CopyResource(gpu.ctx, (ID3D11Resource*)copy, back);
 		assert(SUCCEEDED(ID3D11DeviceContext_Map(gpu.ctx, (ID3D11Resource*)copy, 0, D3D11_MAP_READ, 0, &map)));
 		int changed = 0;
+		if (!frame) {
+			BYTE *corner = (BYTE*)map.pData+(desc.Height-1)*map.RowPitch+(desc.Width-1)*4;
+			assert(corner[0] == 0x56 && corner[1] == 0x34 && corner[2] == 0x12);
+			BOOL green = FALSE;
+			for (int y = tab_height()+pad; y < tab_height()+pad+gpu.ch; ++y)
+				for (int x = origin; x < caret_x; ++x)
+					if (((BYTE*)map.pData)[y*map.RowPitch+x*4+1] > 128) green = TRUE;
+			assert(green);
+		}
+		if (blink) {
+			BYTE *pixel = (BYTE*)map.pData+(tab_height()+pad+gpu.ch/2)*map.RowPitch+caret_x*4;
+			assert(pixel[0] == 0xEF && pixel[1] == 0xCD && pixel[2] == 0xAB);
+		}
 		for (int y = 0; y < (int)desc.Height; ++y) {
 			BYTE *line = (BYTE*)map.pData+y*map.RowPitch;
 			BYTE *ref = baseline+y*desc.Width*4;
@@ -3255,6 +3347,8 @@ static void rendering(void)
 		assert(SUCCEEDED(IDXGISwapChain_Present(gpu.swap, 0, 0)));
 	}
 	free(baseline);
+	assert(DeleteFileW(settings[1].file));
+	check_settings();
 	SetFocus(NULL);
 	ID3D11Texture2D_Release(copy);
 	// Force ResizeBuffers to fail by keeping a reference to the old buffer.

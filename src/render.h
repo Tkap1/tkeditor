@@ -62,8 +62,6 @@ static BOOL set_font_size(HWND window, int points)
 	BITMAPINFO info = {.bmiHeader = {sizeof(BITMAPINFOHEADER),cw,-ch,1,32,BI_RGB}};
 	next.bitmap = CreateDIBSection(next.dc,&info,DIB_RGB_COLORS,&next.pixels,NULL,0);
 	if (!next.bitmap || !SelectObject(next.dc,next.bitmap)) goto failed;
-	SetTextColor(next.dc,RGB(255,255,255));
-	SetBkColor(next.dc,0);
 	D3D11_TEXTURE2D_DESC tex = {
 		.Width = 32*cw, .Height = 32*ch, .MipLevels = 1, .ArraySize = 1,
 		.Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc.Count = 1,
@@ -158,7 +156,7 @@ static BOOL init_renderer(HWND window)
 	return set_font_size(window,default_font_size);
 }
 
-static BOOL begin_frame(int width, int height)
+static BOOL begin_frame(int width, int height, UINT clear_color)
 {
 	gpu.frame_error = S_OK;
 	ID3D11DeviceContext *ctx = gpu.ctx;
@@ -179,7 +177,7 @@ static BOOL begin_frame(int width, int height)
 		gpu.width = width;
 		gpu.height = height;
 	}
-	const float background[] = {0.075f, 0.086f, 0.11f, 1};
+	const float background[] = {GetRValue(clear_color)/255.0f, GetGValue(clear_color)/255.0f, GetBValue(clear_color)/255.0f, 1};
 	ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &gpu.target, NULL);
 	ID3D11DeviceContext_ClearRenderTargetView(ctx, gpu.target, background);
 	return TRUE;
@@ -203,17 +201,28 @@ static void flush_batch(void)
 	gpu.used = 0;
 }
 
+// The upper word is zero or a UTF-16 low surrogate (DC00-DFFF).
+// Its unused bit distinguishes the two GDI antialiasing masks in the cache.
+enum { light_background_mask = 0x20000000 };
+
 // Slot zero is a white mask for selection rectangles and the caret.
-static void draw_rgba(int x, int y, int w, int h, UINT color, UINT key)
+static Quad *draw_rgba(int x, int y, int w, int h, UINT color, UINT key)
 {
 	UINT slot = key ? 1 + key % 1023 : 0;
 	if (gpu.used == _countof(gpu.batch)) flush_batch();
 	if (gpu.keys[slot] != key+1) {
 		if (gpu.keys[slot]) flush_batch(); // submit before overwriting a cached glyph
 		RECT bounds = {0, 0, gpu.cw, gpu.ch};
-		wchar_t chars[] = {(wchar_t)key, (wchar_t)(key >> 16)};
-		if (key) ExtTextOutW(gpu.atlas.dc, 0, 1, ETO_OPAQUE, &bounds, chars, chars[1] ? 2 : 1, NULL);
-		else PatBlt(gpu.atlas.dc, 0, 0, gpu.cw, gpu.ch, WHITENESS);
+		HDC dc = gpu.atlas.dc;
+		if (key) {
+			BOOL light = (key & light_background_mask) != 0;
+			wchar_t chars[] = {(wchar_t)key, (wchar_t)((key & ~light_background_mask) >> 16)};
+			// GDI adjusts edge intensity for the ink/background polarity.
+			SetTextColor(dc,light ? 0 : 0xffffff);
+			SetBkColor(dc,light ? 0xffffff : 0);
+			ExtTextOutW(dc,0,1,ETO_OPAQUE,&bounds,chars,chars[1] ? 2 : 1,NULL);
+			if (light) PatBlt(dc,0,0,gpu.cw,gpu.ch,DSTINVERT);
+		} else PatBlt(dc,0,0,gpu.cw,gpu.ch,WHITENESS);
 		GdiFlush();
 		UINT left = slot%32*gpu.cw, top = slot/32*gpu.ch;
 		D3D11_BOX box = {left, top, 0, left+gpu.cw, top+gpu.ch, 1};
@@ -221,9 +230,23 @@ static void draw_rgba(int x, int y, int w, int h, UINT color, UINT key)
 			&box, gpu.atlas.pixels, gpu.cw*4, 0);
 		gpu.keys[slot] = key+1;
 	}
-	gpu.batch[gpu.used++] = (Quad){
+	Quad *quad = &gpu.batch[gpu.used++];
+	*quad = (Quad){
 		2.0f*x/gpu.width-1, 1-2.0f*y/gpu.height, 2.0f*w/gpu.width, -2.0f*h/gpu.height,
 		(slot%32)/32.0f, (slot/32)/32.0f, color,0,0,0,0};
+	return quad;
+}
+
+// Negative sweep flags encode the half-width of the edge transition in pixels.
+static void draw_rounded_rect(int x, int y, int w, int h, int radius, UINT rgba, int blur)
+{
+	if (w <= 0 || h <= 0) return;
+	Quad *q = draw_rgba(x-blur,y-blur,w+2*blur,h+2*blur,rgba,0);
+	q->u = w*0.5f+blur;
+	q->v = h*0.5f+blur;
+	q->normal_x = (float)min(radius,min(w,h)/2);
+	q->normal_y = (float)blur;
+	q->strip_flags = blur ? -(float)blur : -0.5f;
 }
 
 // Each neighboring pair shares the same cross section at the bend.

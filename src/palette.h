@@ -367,35 +367,65 @@ static void scroll_query(int cells)
 
 static void rounded_box(int x, int y, int w, int h, int radius, UINT color)
 {
-	if (w <= 0 || h <= 0) return;
-	radius = min(radius,min(w,h)/2);
-	draw_quad(x,y+radius,w,h-2*radius,color,0);
-	for (int i = 0, inset = radius; i < radius; ++i) {
-		int dy = radius-i-1;
-		while (inset && (radius-inset+1)*(radius-inset+1)+dy*dy <= radius*radius) --inset;
-		draw_quad(x+inset,y+i,w-2*inset,1,color,0);
-		draw_quad(x+inset,y+h-i-1,w-2*inset,1,color,0);
+	draw_rounded_rect(x,y,w,h,radius,color | 0xff000000u,0);
+}
+
+typedef struct {
+	UINT panel, input, text, muted, option, thumb;
+	UINT selection, border, accent, match, error, mask;
+} DialogColors;
+
+static DialogColors ui;
+
+static void refresh_dialog_colors(void)
+{
+	if (foreground_color == default_ink && background_color == default_background) {
+		ui = (DialogColors){
+			.panel = RGB(38,41,46), .input = RGB(56,60,67), .text = RGB(235,239,245),
+			.muted = RGB(162,174,189), .option = RGB(207,215,225), .thumb = RGB(149,164,183),
+			.selection = RGB(8,68,109), .border = RGB(38,148,220), .accent = RGB(118,216,232),
+			.match = RGB(87,193,255), .error = RGB(255,154,132)
+		};
+		return;
+	}
+	ui.panel = tint_background(foreground_color,7);
+	ui.input = tint_background(foreground_color,13);
+	ui.text = foreground_color;
+	ui.muted = tint_background(foreground_color,72);
+	ui.option = tint_background(foreground_color,90);
+	ui.thumb = tint_background(foreground_color,55);
+	ui.mask = glyph_mask(ui.panel);
+	UINT blue = ui.mask ? RGB(0,93,163) : RGB(87,193,255);
+	ui.selection = tint_background(blue,28);
+	ui.border = tint_background(blue,78);
+	ui.accent = tint_background(ui.mask ? RGB(0,78,100) : RGB(118,216,232),95);
+	ui.match = tint_background(blue,95);
+	ui.error = tint_background(ui.mask ? RGB(158,35,25) : RGB(255,154,132),95);
+}
+
+static void draw_label(UINT mask, int x, int y, const wchar_t *s, int cells, UINT color, const BYTE *hits)
+{
+	for (int i = 0; s[i] && cells > 0; ++i, --cells, x += gpu.cw) {
+		UINT key = s[i], ink = hits && hits[i] ? ui.match : color;
+		if (IS_HIGH_SURROGATE(key) && IS_LOW_SURROGATE(s[i+1])) key |= (UINT)s[++i] << 16;
+		if (key != ' ') draw_quad(x,y,gpu.cw,gpu.ch,ink,key | mask);
 	}
 }
 
 static void label(int x, int y, const wchar_t *s, int cells, UINT color, const BYTE *hits)
 {
-	for (int i = 0; s[i] && cells > 0; ++i, --cells, x += gpu.cw) {
-		UINT key = s[i], ink = hits && hits[i] ? RGB(87,193,255) : color;
-		if (IS_HIGH_SURROGATE(key) && IS_LOW_SURROGATE(s[i+1])) key |= (UINT)s[++i] << 16;
-		if (key != ' ') draw_quad(x,y,gpu.cw,gpu.ch,ink,key);
-	}
+	draw_label(ui.mask,x,y,s,cells,color,hits);
 }
 
 static UINT result_color(int span)
 {
 	BOOL gaps = span > query.length && !(palette == search_palette && regex_mode);
-	return gaps ? RGB(162,174,189) : RGB(235,239,245);
+	return gaps ? ui.muted : ui.text;
 }
 
 static void paint_search(Layout p, int x)
 {
-	UINT muted = RGB(162,174,189), accent = RGB(118,216,232);
+	UINT muted = ui.muted, accent = ui.accent;
 	int cw = gpu.cw, ch = gpu.ch;
 	int y = p.list-p.row+4;
 	BOOL symbols = palette == symbol_palette;
@@ -416,7 +446,7 @@ static void paint_search(Layout p, int x)
 	for (int i = first_result; i < results && i < first_result+p.visible; ++i) {
 		SearchHit hit = result_hit(i);
 		y = p.list+(i-first_result)*p.row;
-		if (i == selected) rounded_box(p.x+pad,y,p.w-2*pad,p.row,4,RGB(8,68,109));
+		if (i == selected) rounded_box(p.x+pad,y,p.w-2*pad,p.row,4,ui.selection);
 		wchar_t location[48];
 		int n = swprintf_s(location,_countof(location),L"%d:%d",hit.row+1,hit.column+1);
 		int cells = max(0,p.cells-n-2);
@@ -442,7 +472,7 @@ static void paint_search(Layout p, int x)
 		label(x+max(0,p.cells-n)*cw,y+4,location,p.cells,i == selected ? accent : muted,NULL);
 	}
 	y = p.list+p.visible*p.row+pad;
-	rounded_box(p.x+pad,y,p.w-2*pad,p.context*ch,4,RGB(19,22,28));
+	rounded_box(p.x+pad,y,p.w-2*pad,p.context*ch,4,background_color);
 	SearchHit hit = result_hit(selected);
 	Document *d = preview;
 	int pos = hit_position(d,hit);
@@ -456,7 +486,7 @@ static void paint_search(Layout p, int x)
 		int row = hit.row+i-p.context/2;
 		if (row < 0 || row >= d->count) continue;
 		int line_y = y+i*ch;
-		if (row == hit.row) draw_quad(p.x+pad,line_y,p.w-2*pad,ch,RGB(34,46,60),0);
+		if (row == hit.row) draw_quad(p.x+pad,line_y,p.w-2*pad,ch,tint_background(RGB(94,142,188),20),0);
 		wchar_t number[16];
 		swprintf_s(number,_countof(number),L"%*d",gutter-1,row+1);
 		label(x,line_y,number,gutter,row == hit.row ? accent : muted,NULL);
@@ -490,40 +520,40 @@ static void paint_find(Layout p, int x)
 	for (int i = 0; i < 3; ++i) {
 		BOOL on = finder.options & (1u<<i);
 		int button = p.x+pad+i*width;
-		rounded_box(button+2,p.list,width-4,p.row,5,on ? RGB(8,68,109) : RGB(56,60,67));
-		if (on && width > pad) draw_quad(button+pad/2,p.list+p.row-2,width-pad,2,RGB(118,216,232),0);
+		rounded_box(button+2,p.list,width-4,p.row,5,on ? ui.selection : ui.input);
+		if (on && width > pad) draw_quad(button+pad/2,p.list+p.row-2,width-pad,2,ui.accent,0);
 		const wchar_t *name = cells >= 13 ? labels[i] : compact[i];
 		int offset = max(0,(width-(int)wcslen(name)*gpu.cw)/2);
-		label(button+offset,p.list+4,name,cells,on ? RGB(118,216,232) : RGB(207,215,225),NULL);
+		label(button+offset,p.list+4,name,cells,on ? ui.accent : ui.option,NULL);
 	}
 	int y = p.list+p.row+5, cells_left = p.cells;
 	if (finder.message) {
-		label(x,y,finder.message,p.cells,RGB(255,154,132),NULL);
+		label(x,y,finder.message,p.cells,ui.error,NULL);
 		return;
 	}
 	if (query.length) {
 		wchar_t count[32];
 		int n = finder.counter ? swprintf_s(count,_countof(count),L"Counting...") :
 			swprintf_s(count,_countof(count),L"%d %s",finder.matches,finder.matches == 1 ? L"match" : L"matches");
-		label(x,y,count,p.cells,finder.matches || finder.counter ? RGB(118,216,232) : RGB(255,154,132),NULL);
+		label(x,y,count,p.cells,finder.matches || finder.counter ? ui.accent : ui.error,NULL);
 		x += (n+3)*gpu.cw;
 		cells_left -= n+3;
 	}
 	if (cells_left >= 13)
 		label(x,y,cells_left >= 35 ? L"Enter to find   Up/Down for history" : L"Enter to find",
-			cells_left,RGB(162,174,189),NULL);
+			cells_left,ui.muted,NULL);
 }
 
 static void paint_palette(void)
 {
 	Layout p = palette_layout();
 	if (p.w < 4*pad+gpu.cw) return;
-	UINT white = RGB(235,239,245), muted = RGB(162,174,189);
+	UINT text_color = ui.text, muted = ui.muted;
 	int x = p.x+2*pad, y = p.y+pad;
-	rounded_box(p.x-2,p.y+4,p.w+4,p.h+2,14,RGB(12,14,18));
-	rounded_box(p.x,p.y,p.w,p.h,12,RGB(38,41,46));
-	rounded_box(p.x+pad,y,p.w-2*pad,p.row+pad,7,RGB(38,148,220));
-	rounded_box(p.x+pad+1,y+1,p.w-2*pad-2,p.row+pad-2,6,RGB(56,60,67));
+	draw_rounded_rect(p.x,p.y+4,p.w,p.h,12,0x64000000u,10);
+	rounded_box(p.x,p.y,p.w,p.h,12,ui.panel);
+	rounded_box(p.x+pad,y,p.w-2*pad,p.row+pad,7,ui.border);
+	rounded_box(p.x+pad+1,y+1,p.w-2*pad-2,p.row+pad-2,6,ui.input);
 	y += (p.row+pad-gpu.ch)/2;
 	const wchar_t *hint = palette == symbol_palette ? L"Search symbols" :
 		palette == search_palette ? L"Search file contents" :
@@ -538,21 +568,21 @@ static void paint_palette(void)
 	int col = column_of(&query, query.cursor)-query_left;
 	int anchor = column_of(&query, query.anchor)-query_left;
 	int a = max(0, min(anchor,col)), b = min(p.cells, max(anchor,col));
-	if (a < b) draw_quad(x+a*gpu.cw,y,(b-a)*gpu.cw,gpu.ch,RGB(8,68,109),0);
-	label(x,y,query.length ? query.text+start : hint,p.cells,query.length ? white : muted,NULL);
-	if (blink && GetFocus() == window) draw_quad(x+col*gpu.cw,y,caret_width-1,gpu.ch,white,0);
+	if (a < b) draw_quad(x+a*gpu.cw,y,(b-a)*gpu.cw,gpu.ch,ui.selection,0);
+	label(x,y,query.length ? query.text+start : hint,p.cells,query.length ? text_color : muted,NULL);
+	if (blink && GetFocus() == window) draw_quad(x+col*gpu.cw,y,caret_width-1,gpu.ch,text_color,0);
 	RECT thumb = scroll_thumb(p);
 	if (thumb.bottom > thumb.top) {
 		int width = thumb.right-thumb.left;
-		rounded_box(thumb.left,p.list,width,p.visible*p.row,width/2,RGB(56,60,67));
-		rounded_box(thumb.left,thumb.top,width,thumb.bottom-thumb.top,width/2,RGB(149,164,183));
+		rounded_box(thumb.left,p.list,width,p.visible*p.row,width/2,ui.input);
+		rounded_box(thumb.left,thumb.top,width,thumb.bottom-thumb.top,width/2,ui.thumb);
 	}
 	if (search_dialog()) { paint_search(p,x); return; }
 	if (palette == find_palette) { paint_find(p,x); return; }
 	if (palette == line_palette) {
 		wchar_t range[64];
 		swprintf_s(range, _countof(range), L"Enter a line number from 1 to %d", doc.count);
-		UINT ink = *query.text && !requested_line() ? RGB(255,154,132) : muted;
+		UINT ink = *query.text && !requested_line() ? ui.error : muted;
 		label(x,p.list+4,range,p.cells,ink,NULL);
 		return;
 	}
@@ -562,7 +592,7 @@ static void paint_palette(void)
 	for (int row = 0; row < p.visible && row+first_result < results; ++row) {
 		int i = first_result+row, index = matches[i].index;
 		y = p.list+row*p.row;
-		if (i == selected) rounded_box(p.x+pad,y,p.w-2*pad,p.row,4,RGB(8,68,109));
+		if (i == selected) rounded_box(p.x+pad,y,p.w-2*pad,p.row,4,ui.selection);
 		const wchar_t *name = item_name(index);
 		Highlight hits = {0};
 		int score = match_score(name,query.text,&hits);
@@ -576,7 +606,7 @@ static void paint_palette(void)
 			if (column < (int)wcslen(name)+2) column = 0;
 			if (column) label(x,y+4,name,column,result_color(hits.span),hits.letters);
 			if (score < 0) match_score(internal,query.text,&hits);
-			label(x+column*gpu.cw,y+4,internal,space-column,column ? muted : white,
+			label(x+column*gpu.cw,y+4,internal,space-column,column ? muted : text_color,
 				score < 0 ? hits.letters : NULL);
 			if (n && space > 0) label(x+(p.cells-n)*gpu.cw,y+4,shortcut,n,muted,NULL);
 			continue;

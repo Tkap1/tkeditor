@@ -180,7 +180,17 @@ When `cursor_smoothness` is greater than zero, each moving caret leaves a contin
 
 ### Text colors
 
-Set built-in string and comment colors in either settings file. These colors take priority over regex matches within the corresponding text. A local value overrides the global value, and `null` uses the default text color.
+These are the default document colors. Values use `0xRRGGBB` and reload when you save the settings file. Omit a local setting to inherit the global value or use `null` to restore the built-in default.
+
+```text
+foreground_color: 0xE0E5ED;
+background_color: 0x13161C;
+cursor_color: 0x76D8E8;
+```
+
+The foreground and background also apply to search previews. Editor dialogs derive their panels, inputs, labels, and highlights from these colors. The default pair preserves the original dialog palette. The renderer automatically uses separate antialiasing masks for light and dark backgrounds so changing themes preserves the font's stroke weight. A custom cursor color also colors the cursor trail.
+
+Set built-in string and comment colors in either settings file. These colors take priority over regex matches within the corresponding text. A local value overrides the global value, and `null` uses `foreground_color`.
 
 ```text
 string: 0xCE9178;
@@ -216,7 +226,7 @@ For project overrides, put another **`.tkeditor` in the launch directory**. For 
 
 - Use UTF-8, one quoted ICU regular expression per line, a colon, a six-digit `0xRRGGBB` color or `null`, and a semicolon. Blank lines and lines beginning with `#` are ignored. Write regex backslashes directly.
 - Patterns match case-sensitively by default, individually on each line. Use `(?i)` for case-insensitive matching. The entire match receives the color. Bare `return` also matches inside `returning`. Use `\breturn\b` to restrict it to a word.
-- Later matches win where they overlap. Local rules apply last, even if their regex differs from the global one. `null` restores the editor's default text color for the matched characters. Omit a local rule to inherit global colors.
+- Later matches win where they overlap. Local rules apply last, even if their regex differs from the global one. `null` restores `foreground_color` for the matched characters. Omit a local rule to inherit global colors.
 - Only the directory supplied at launch provides project settings. Opening a nested file leaves that directory unchanged. With no directory argument only global rules apply. If both files have the same path the editor reads it once.
 - Save changes to reload settings, even while the editor is unfocused. A background thread uses `ReadDirectoryChangesW` to watch both settings directories. If a writer still holds the file open for writing, the editor keeps the previous settings and retries every 100 ms until it can read the file. If directory notifications are unavailable, it checks for changes and retries the watch once per second.
 - If a settings file is invalid, the editor keeps its last valid rules, highlights the first offending line in soft red in that file and shows a warning in the title bar. Fix and save the file to clear the highlight. Deleting or emptying a settings file removes that layer.
@@ -518,7 +528,7 @@ Use one tab per indentation level in C sources, headers, shaders and the build s
 - `tkeditor.c` owns the frame loop, view, input and commands. `WM_PAINT` requests a frame. The caret blink timer runs while focused.
 - `snippets.h` expands the selected template, tracks numbered stops in document order and applies linked changes through the document's range replacement and undo code. Active stops are independent of settings reloads.
 - `cursors.h` creates and merges ordered cursor ranges. Multi-cursor edits and linked snippets share the batch replacement code in `document.h`. Undo stores the full span between the first and last edit, so edits across many lines can use more memory.
-- `palette.h` defines the action list, ranking, result navigation and Direct3D overlay. The active input field uses a separate `Document` with the shared editing handlers in `tkeditor.c`. Only visible results need match highlights.
+- `palette.h` defines the action list, ranking, result navigation and Direct3D overlay. Dialogs use antialiased rounded corners and a soft, translucent shadow. The active input field uses a separate `Document` with the shared editing handlers in `tkeditor.c`. Only visible results need match highlights.
 - `find.h` handles current-document matching, navigation, session history and persistent Find options.
 - `navigation.h` tracks cursor positions across tabs and reopens closed files by path.
 - `hints.h` matches calls to function signatures and maps positions between the original text and the displayed labels.

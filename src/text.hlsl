@@ -12,7 +12,11 @@ Vertex vs(float4 rect : RECT, float2 uv : TEXCOORD, float4 color : COLOR, float4
 	v.position = float4(rect.xy + corner * rect.zw, 0, 1);
 	v.uv = uv + corner / 32.0;
 	v.edges = 0;
-	if (sweep.w > 0) {
+	if (sweep.w < 0) {
+		// Pixel coordinates about the center and half-size of the inner box.
+		v.edges = float4((2*corner-1)*uv, uv-sweep.y-sweep.x);
+		v.uv = float2(sweep.w-1, sweep.x);
+	} else if (sweep.w > 0) {
 		// Pick the exact same pair of vertices on both sides of each join.
 		float2 center = corner.x ? rect.zw : rect.xy;
 		float2 normal = corner.x ? sweep.xy : uv;
@@ -33,7 +37,12 @@ SamplerState nearest;
 float4 ps(Vertex v) : SV_Target
 {
 	float mask;
-	if (v.uv.x < 0) {
+	if (v.uv.x < -1.25) {
+		float2 d = abs(v.edges.xy) - v.edges.zw;
+		float dist = length(max(d,0)) + min(max(d.x,d.y),0) - v.uv.y;
+		float feather = -1-v.uv.x;
+		mask = 1-smoothstep(-feather,feather,dist);
+	} else if (v.uv.x < 0) {
 		float4 dx = ddx(v.edges), dy = ddy(v.edges);
 		float4 pixel = max(sqrt(dx*dx+dy*dy), 1e-8);
 		float4 coverage = smoothstep(0, 2*pixel, v.edges);

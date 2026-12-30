@@ -3,6 +3,10 @@ scroll_offset: 0.0;
 cursor_smoothness: 0.0;
 scroll_smoothness: 0.0;
 
+foreground_color: 0xE0E5ED;
+background_color: 0x13161C;
+cursor_color: 0x76D8E8;
+
 # Go to Symbol (Ctrl+Shift+O). Each match becomes a searchable entry.
 add_symbol: "\bstruct\s+\w+";
 add_symbol: "\benum\s+\w+";

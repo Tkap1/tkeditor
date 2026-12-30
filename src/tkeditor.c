@@ -95,6 +95,25 @@ static void update_scroll_limits(void)
 	if (scroll_offset) reveal_row();
 }
 
+static UINT selection_color = RGB(45,76,114);
+
+// Keep line and selection highlights relative to the document background.
+static UINT tint_background(UINT tint, int percent)
+{
+	int base = 100-percent;
+	return RGB((GetRValue(background_color)*base + GetRValue(tint)*percent)/100,
+		(GetGValue(background_color)*base + GetGValue(tint)*percent)/100,
+		(GetBValue(background_color)*base + GetBValue(tint)*percent)/100);
+}
+
+static UINT glyph_mask(UINT color)
+{
+	return 299*GetRValue(color) + 587*GetGValue(color) +
+		114*GetBValue(color) >= 128000 ? light_background_mask : 0;
+}
+
+static void refresh_dialog_colors(void);
+
 static void check_settings(void)
 {
 	Settings next[2] = {0};
@@ -133,6 +152,12 @@ static void check_settings(void)
 	}
 	refresh_bindings();
 	refresh_snippets();
+	const ColorSettings *g = &settings[0].colors, *l = &settings[1].colors;
+	foreground_color = color_setting(g->foreground,l->foreground,default_ink);
+	background_color = color_setting(g->background,l->background,default_background);
+	cursor_color = color_setting(g->cursor,l->cursor,default_cursor);
+	selection_color = tint_background(RGB(71,130,200),50);
+	refresh_dialog_colors();
 	double offset = number_setting(settings[0].scroll_offset,settings[1].scroll_offset);
 	cursor_smoothness = number_setting(settings[0].cursor_smoothness,settings[1].cursor_smoothness);
 	scroll_smoothness = number_setting(settings[0].scroll_smoothness,settings[1].scroll_smoothness);
@@ -156,6 +181,7 @@ static void check_settings(void)
 
 static void startup_settings(void)
 {
+	refresh_dialog_colors(); // Also cover missing or invalid settings at startup.
 	check_settings();
 	wchar_t message[1280] = {0};
 	for (int i = 0; i < 2; ++i) {
@@ -238,7 +264,7 @@ static void center_selection(int start, int end)
 }
 
 #include "hints.h"
-static void label(int x, int y, const wchar_t *s, int cells, UINT color, const BYTE *hits);
+static void draw_label(UINT mask, int x, int y, const wchar_t *s, int cells, UINT color, const BYTE *hits);
 static int word_class(const Document *d, int pos);
 static int paint_line(Document *d, int row, int origin, int y, int scroll, int columns, int a, int b)
 {
@@ -246,12 +272,13 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 	int end = line_end(d,row), col = 0;
 	int begin = d->lines[row], p = begin, first = -1;
 	int hint = d == &doc ? hint_index(begin) : hints.count;
+	UINT mask = glyph_mask(background_color);
 	const UINT *colors = NULL;
 	for (; p <= end && col <= scroll+columns; p = following(d, p)) {
 		while (hint < hints.count && hints.items[hint].pos == p) {
 			ArgumentHint *h = &hints.items[hint++];
 			if (col >= scroll) {
-				label(origin+(col-scroll)*cw,y,h->label,scroll+columns-col+1,RGB(107,180,167),NULL);
+				draw_label(mask,origin+(col-scroll)*cw,y,h->label,scroll+columns-col+1,RGB(107,180,167),NULL);
 				col += h->width;
 			}
 		}
@@ -261,21 +288,21 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 		if (next > scroll) {
 			int x = origin + (max(col,scroll)-scroll)*cw;
 			if (p >= a && p < b)
-				draw_quad(x, y, (min(next,scroll+columns+1)-max(col,scroll))*cw, ch, RGB(45,76,114), 0);
+				draw_quad(x, y, (min(next,scroll+columns+1)-max(col,scroll))*cw, ch, selection_color, 0);
 			if (c != ' ' && c != '\t') {
 				if (first < 0) {
 					first = p;
 					colors = highlight_line(d,row,first-begin,columns+1);
 				}
-				UINT key = c;
+				UINT key = c | mask;
 				if (IS_HIGH_SURROGATE(c)) key |= (UINT)d->text[p+1] << 16;
-				draw_quad(x, y, cw, ch, colors ? colors[p-first] : default_ink, key);
+				draw_quad(x, y, cw, ch, colors ? colors[p-first] : foreground_color, key);
 			}
 		}
 		col = next;
 	}
 	if (p == end && col >= scroll && end >= a && end < b)
-		draw_quad(origin+(col-scroll)*cw, y, cw, ch, RGB(45,76,114), 0);
+		draw_quad(origin+(col-scroll)*cw, y, cw, ch, selection_color, 0);
 	return p;
 }
 
@@ -288,7 +315,7 @@ static void draw_caret(int pos, int origin, int y, int columns)
 	if (motion_count || palette || !blink || GetFocus() != window) return;
 	int x = column_of(&doc,pos)+hint_offset(pos)-left;
 	if (x >= 0 && x <= columns)
-		draw_quad(origin+x*gpu.cw,y,caret_width,gpu.ch,RGB(118,216,232),0);
+		draw_quad(origin+x*gpu.cw,y,caret_width,gpu.ch,cursor_color,0);
 }
 
 static int paint_carets(int i, int begin, int end, int origin, int y, int columns)
@@ -300,7 +327,7 @@ static int paint_carets(int i, int begin, int end, int origin, int y, int column
 		if (a < b && b > begin) {
 			int lo = max(0,column_of(&doc,max(a,begin))+hint_offset(max(a,begin))-left);
 			int hi = min(columns+1,column_of(&doc,min(b,end))+hint_offset(min(b,end))+(b > end)-left);
-			if (hi > lo) draw_quad(origin+lo*gpu.cw,y,(hi-lo)*gpu.cw,gpu.ch,RGB(45,76,114),0);
+			if (hi > lo) draw_quad(origin+lo*gpu.cw,y,(hi-lo)*gpu.cw,gpu.ch,selection_color,0);
 		}
 		if (c.pos >= begin && c.pos <= end) draw_caret(c.pos,origin,y,columns);
 		if (b > end) break;
@@ -361,7 +388,7 @@ static BOOL prepare_cursor_motion(void)
 static void paint_cursor_point(double x, double y, int origin, int columns, UINT opacity)
 {
 	if (opacity && x >= 0 && x <= columns && y > -1 && y <= rows+1)
-		draw_smooth_rect(origin+x*gpu.cw,tab_height()+pad+y*gpu.ch,caret_width,gpu.ch,RGB(118,216,232),opacity);
+		draw_smooth_rect(origin+x*gpu.cw,tab_height()+pad+y*gpu.ch,caret_width,gpu.ch,cursor_color,opacity);
 }
 
 // Two passes of Chaikin corner cutting round turns while keeping both ends fixed.
@@ -400,8 +427,8 @@ static void draw_trail(TrailSection *points, int count, int capacity)
 	for (int i = 1; i < count; ++i) {
 		TrailSection a = points[i-1], b = points[i];
 		if (max(a.y,b.y) < tab_height()-gpu.ch || min(a.y,b.y) > gpu.height+gpu.ch) continue;
-		draw_strip(a,b,i == 1,i == count-1,1.6,RGB(45,180,255),0.25);
-		draw_strip(a,b,i == 1,i == count-1,1,RGB(90,222,255),0.85);
+		draw_strip(a,b,i == 1,i == count-1,1.6,cursor_color == default_cursor ? RGB(45,180,255) : cursor_color,0.25);
+		draw_strip(a,b,i == 1,i == count-1,1,cursor_color == default_cursor ? RGB(90,222,255) : cursor_color,0.85);
 	}
 }
 
@@ -501,11 +528,11 @@ static void paint_tabs(int width)
 		}
 		int cells = (size-4*pad)/gpu.cw;
 		if (cells >= 8 && (int)wcslen(name) > cells) {
-			label(x+pad,7,name,cells-5,ink,NULL);
-			label(x+pad+(cells-5)*gpu.cw,7,L"\x2026",1,ink,NULL);
-			label(x+pad+(cells-4)*gpu.cw,7,name+wcslen(name)-4,4,ink,NULL);
-		} else label(x+pad,7,name,cells,ink,NULL);
-		if (tab_dirty(i)) label(x+size-2*pad,7,L"\x25cf",1,ink,NULL);
+			draw_label(0,x+pad,7,name,cells-5,ink,NULL);
+			draw_label(0,x+pad+(cells-5)*gpu.cw,7,L"\x2026",1,ink,NULL);
+			draw_label(0,x+pad+(cells-4)*gpu.cw,7,name+wcslen(name)-4,4,ink,NULL);
+		} else draw_label(0,x+pad,7,name,cells,ink,NULL);
+		if (tab_dirty(i)) draw_label(0,x+size-2*pad,7,L"\x25cf",1,ink,NULL);
 	}
 }
 
@@ -529,7 +556,7 @@ static const wchar_t *inherited_error(const Settings *s, int row)
 static BOOL paint(int width, int height)
 {
 	update_hints();
-	if (!width || !height || !begin_frame(width, height)) return FALSE;
+	if (!width || !height || !begin_frame(width, height, background_color)) return FALSE;
 	static UINT last_document;
 	static BOOL initialized;
 	BOOL reset = !initialized || last_document != document_id;
@@ -557,7 +584,7 @@ static BOOL paint(int width, int height)
 		if (invalid)
 			draw_quad(0, y, width, ch, RGB(78,39,46), 0);
 		else if (row == caret_row)
-			draw_quad(0, y, width, ch, RGB(28,33,42), 0);
+			draw_quad(0, y, width, ch, tint_background(RGB(109,132,168),10), 0);
 		if (mark < doc.bookmarks.count && doc.bookmarks.items[mark].row == row) {
 			int cy = y+(ch-12)/2;
 			UINT gold = RGB(255,191,73);
@@ -585,7 +612,7 @@ static BOOL paint(int width, int height)
 				message = note;
 			}
 			int col = max(0,column_of(&doc,end)-left+2);
-			if (col < columns) label(origin+col*cw,y,message,columns-col,ink,NULL);
+			if (col < columns) draw_label(0,origin+col*cw,y,message,columns-col,ink,NULL);
 		}
 		while (stop < snippet.count && snippet.stops[stop].pos <= end) {
 			Stop field = snippet.stops[stop++];

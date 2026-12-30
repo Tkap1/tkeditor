@@ -6,7 +6,8 @@
 #include <float.h>
 #pragma comment(lib, "icu.lib")
 
-static const UINT default_ink = RGB(224,229,237);
+enum { default_ink = RGB(224,229,237), default_background = RGB(19,22,28), default_cursor = RGB(118,216,232) };
+static UINT foreground_color = default_ink, background_color = default_background, cursor_color = default_cursor;
 
 typedef struct {
 	URegularExpression *regex;
@@ -25,6 +26,16 @@ typedef struct {
 	UINT value;
 	BOOL set;
 } TextColor;
+
+typedef struct {
+	TextColor foreground, background, cursor, string, comment;
+} ColorSettings;
+
+static UINT color_setting(TextColor global, TextColor local, UINT fallback)
+{
+	TextColor c = local.set ? local : global;
+	return c.set && c.value != CLR_INVALID ? c.value : fallback;
+}
 
 typedef struct {
 	double value;
@@ -53,7 +64,7 @@ typedef struct {
 	int error_line, count, indentation_display_size;
 	NumberSetting scroll_offset, cursor_smoothness, scroll_smoothness;
 	ColorRule *rules;
-	TextColor string, comment;
+	ColorSettings colors;
 	URegularExpression **symbols;
 	int symbol_count;
 	Blacklist blacklist;
@@ -154,7 +165,7 @@ static void free_rules(Settings *s)
 	free(s->rules);
 	s->rules = NULL;
 	s->count = 0;
-	s->string = s->comment = (TextColor){0};
+	s->colors = (ColorSettings){0};
 	for (int i = 0; i < s->symbol_count; ++i) uregex_close(s->symbols[i]);
 	free(s->symbols);
 	s->symbols = NULL;
@@ -194,10 +205,9 @@ static URegularExpression *parse_pattern(wchar_t **line)
 
 static BOOL parse_color(wchar_t *value, UINT *color)
 {
-	if (*value++ != ':') return FALSE;
 	value = spaces(value);
 	if (!wcsncmp(value, L"null", 4)) {
-		*color = default_ink;
+		*color = CLR_INVALID; // Resolve null after applying local overrides.
 		value += 4;
 	} else {
 		if (*value++ != '0' || (*value != 'x' && *value != 'X')) return FALSE;
@@ -223,12 +233,7 @@ static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 		if (!regex) return FALSE;
 		ColorRule *rule = &s->rules[s->count++];
 		rule->regex = regex;
-		return parse_color(p, &rule->color);
-	}
-	if (!wcsncmp(p,L"string",6) || !wcsncmp(p,L"comment",7)) {
-		TextColor *color = *p == 's' ? &s->string : &s->comment;
-		color->set = TRUE;
-		return parse_color(spaces(p+(*p == 's' ? 6 : 7)), &color->value);
+		return *p == ':' && parse_color(p+1, &rule->color);
 	}
 	if (!wcsncmp(p,L"add_symbol",10)) {
 		p = spaces(p+10);
@@ -249,6 +254,16 @@ static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 	p = spaces(p);
 	if (*p++ != ':') return FALSE;
 	*end_key = 0;
+	TextColor *color = NULL;
+	if (!wcscmp(key,L"foreground_color")) color = &s->colors.foreground;
+	else if (!wcscmp(key,L"background_color")) color = &s->colors.background;
+	else if (!wcscmp(key,L"cursor_color")) color = &s->colors.cursor;
+	else if (!wcscmp(key,L"string")) color = &s->colors.string;
+	else if (!wcscmp(key,L"comment")) color = &s->colors.comment;
+	if (color) {
+		color->set = TRUE;
+		return parse_color(p,&color->value);
+	}
 	p = spaces(p);
 	int id = command_id(key);
 	if (id) return bind_keys(&s->keys,id,p,line);
@@ -493,8 +508,7 @@ static void apply_settings(Settings *s, Settings *next)
 	free_rules(s);
 	s->keys = next->keys;
 	s->rules = next->rules;
-	s->string = next->string;
-	s->comment = next->comment;
+	s->colors = next->colors;
 	s->symbols = next->symbols;
 	s->symbol_count = next->symbol_count;
 	s->blacklist = next->blacklist;
@@ -641,8 +655,10 @@ static BOOL in_block_comment(Document *d, int row)
 // the visible slice, including space for two UTF-16 units per glyph.
 static const UINT *highlight_line(Document *d, int row, int start, int columns)
 {
-	TextColor string = settings[1].string.set ? settings[1].string : settings[0].string;
-	TextColor comment = settings[1].comment.set ? settings[1].comment : settings[0].comment;
+	TextColor string = settings[1].colors.string.set ? settings[1].colors.string : settings[0].colors.string;
+	TextColor comment = settings[1].colors.comment.set ? settings[1].colors.comment : settings[0].colors.comment;
+	if (string.value == CLR_INVALID) string.value = foreground_color;
+	if (comment.value == CLR_INVALID) comment.value = foreground_color;
 	if (!string.set && !comment.set && !settings[0].count && !settings[1].count) return NULL;
 	const wchar_t *text = d->text+d->lines[row];
 	int length = line_end(d,row)-d->lines[row];
@@ -653,10 +669,11 @@ static const UINT *highlight_line(Document *d, int row, int start, int columns)
 		line_colors = colors;
 		color_capacity = 2*columns;
 	}
-	for (int i = 0; i < count; ++i) line_colors[i] = default_ink;
+	for (int i = 0; i < count; ++i) line_colors[i] = foreground_color;
 	for (int layer = 0; layer < 2; ++layer) {
 		for (int i = 0; i < settings[layer].count; ++i) {
 			ColorRule rule = settings[layer].rules[i];
+			if (rule.color == CLR_INVALID) rule.color = foreground_color;
 			UErrorCode status = U_ZERO_ERROR;
 			uregex_setText(rule.regex, text, length, &status);
 			while (uregex_findNext(rule.regex, &status)) {
