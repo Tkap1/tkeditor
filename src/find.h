@@ -1,11 +1,40 @@
 #pragma once
 
 enum { find_case = 1, find_word = 2, find_regex = 4 };
+typedef struct { int start, end; } FindRange;
+typedef struct {
+	FindRange *items;
+	int count, capacity, first, shift;
+} FindRanges;
+
+static void free_ranges(FindRanges *ranges)
+{
+	free(ranges->items);
+	*ranges = (FindRanges){0};
+}
+
+static BOOL add_range(FindRanges *ranges, int start, int end)
+{
+	if (ranges->count == ranges->capacity) {
+		if (ranges->capacity > INT_MAX/2) return FALSE;
+		int capacity = max(16,ranges->capacity*2);
+		FindRange *items = realloc(ranges->items,capacity*sizeof(*items));
+		if (!items) return FALSE;
+		ranges->items = items;
+		ranges->capacity = capacity;
+	}
+	ranges->items[ranges->count++] = (FindRange){start,end};
+	return TRUE;
+}
+
+static __declspec(thread) int find_steps;
 static struct {
 	wchar_t file[MAX_PATH];
 	UINT options, active;
 	wchar_t **terms;
-	int count, index, matches, steps;
+	int count, index, matches;
+	FindRanges draft;
+	BOOL waiting, submit_pending;
 	URegularExpression *pattern, *counter;
 	const wchar_t *message;
 } finder;
@@ -89,12 +118,12 @@ static UBool U_CALLCONV limit_find(const void *context, int32_t steps)
 {
 	(void)context;
 	(void)steps;
-	return ++finder.steps < 10;
+	return ++find_steps < 10;
 }
 
 static BOOL advance_find(URegularExpression *pattern, UErrorCode *status)
 {
-	finder.steps = 0;
+	find_steps = 0;
 	return uregex_findNext(pattern,status);
 }
 
@@ -131,17 +160,17 @@ static BOOL submit_find(void)
 	return TRUE;
 }
 
-static BOOL read_find_match(URegularExpression *pattern, UINT options, int *a, int *b, UErrorCode *status)
+static BOOL read_find_match(const Document *d, URegularExpression *pattern, UINT options, int *a, int *b, UErrorCode *status)
 {
 	int start = uregex_start(pattern,0,status);
 	int end = uregex_end(pattern,0,status);
 	if (U_FAILURE(*status)) return FALSE;
 	// The caret cannot split CRLF or a UTF-16 surrogate pair.
-	if ((start && paired(doc.text[start-1],doc.text[start])) ||
-		(end && paired(doc.text[end-1],doc.text[end]))) return FALSE;
+	if ((start && paired(d->text[start-1],d->text[start])) ||
+		(end && paired(d->text[end-1],d->text[end]))) return FALSE;
 	if (options & find_word) {
-		if (start && word_class(&doc,previous(&doc,start)) == 2) return FALSE;
-		if (end < doc.length && word_class(&doc,end) == 2) return FALSE;
+		if (start && word_class(d,previous(d,start)) == 2) return FALSE;
+		if (end < d->length && word_class(d,end) == 2) return FALSE;
 	}
 	*a = start;
 	*b = end;
@@ -151,7 +180,7 @@ static BOOL read_find_match(URegularExpression *pattern, UINT options, int *a, i
 static BOOL next_find_match(int *a, int *b, UErrorCode *status)
 {
 	while (advance_find(finder.pattern,status))
-		if (read_find_match(finder.pattern,finder.active,a,b,status)) return TRUE;
+		if (read_find_match(&doc,finder.pattern,finder.active,a,b,status)) return TRUE;
 	return FALSE;
 }
 
@@ -166,21 +195,36 @@ static void continue_find_count(void)
 	UErrorCode status = U_ZERO_ERROR;
 	int a, b, steps = 0;
 	while (advance_find(finder.counter,&status)) {
-		if (read_find_match(finder.counter,finder.options,&a,&b,&status)) ++finder.matches;
+		if (read_find_match(&doc,finder.counter,finder.options,&a,&b,&status)) {
+			if (palette == replace_palette && !add_range(&finder.draft,a,b)) {
+				finder.message = L"Too many matches for available memory";
+				break;
+			}
+			++finder.matches;
+		}
 		if (++steps % 512) continue;
 		QueryPerformanceCounter(&now);
 		if (now.QuadPart-start.QuadPart >= frequency.QuadPart/250 && SetTimer(window,4,10,NULL)) return;
 	}
 	if (U_FAILURE(status)) finder.message = L"Search exceeded regex limits";
 	stop_find_count();
+	if (finder.submit_pending) begin_replace();
 	redraw();
 }
 
 static void update_find_count(void)
 {
 	stop_find_count();
+	finder.waiting = finder.submit_pending = FALSE;
+	free_ranges(&finder.draft);
 	finder.matches = 0;
 	finder.message = NULL;
+	if (replace_all_files) {
+		if (!*root) finder.message = L"Launch with a file or directory to search all files";
+		finder.waiting = *root && query.length;
+		queue_search(TRUE);
+		return;
+	}
 	finder.counter = compile_find();
 	if (!finder.counter) return;
 	UErrorCode status = U_ZERO_ERROR;

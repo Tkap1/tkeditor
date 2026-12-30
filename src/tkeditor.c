@@ -515,6 +515,20 @@ static int tab_size(void)
 	return max(1,min(21*gpu.cw,client_width/visible));
 }
 
+static int replace_banner(int width, BOOL draw)
+{
+	const wchar_t *help = width >= 76*gpu.cw+2*pad ?
+		L"Find & Replace   Up previous   Down next   Enter replace   Esc exit" :
+		L"Replace  \x2191 Prev  \x2193 Next  Enter Apply  Esc Exit";
+	int cells = min((int)wcslen(help),max(0,(width-2*pad)/gpu.cw));
+	int x = max(0,width-cells*gpu.cw-2*pad);
+	if (draw) {
+		draw_quad(x,0,width-x,tab_height(),ui.selection,0);
+		draw_label(ui.mask,x+pad,7,help,cells,ui.text,NULL);
+	}
+	return x;
+}
+
 static void paint_tabs(int width)
 {
 	int size = tab_size(), height = tab_height();
@@ -639,6 +653,7 @@ static BOOL paint(int width, int height)
 	if (motion_count) paint_moving_carets(now,view,origin,columns,reset_cursors,&moving);
 	draw_quad(origin-pad, 0, 1, height, RGB(43,50,62), 0);
 	paint_tabs(width);
+	if (replacing.remaining) replace_banner(width,TRUE);
 	if (palette) paint_palette(now,&moving);
 	animating = moving;
 	flush_batch();
@@ -743,7 +758,7 @@ static DWORD reload_document(void)
 	top = min(top, max(-first_slot, doc.count-1-last_slot));
 	if (visible) reveal();
 	else redraw();
-	if (palette == find_palette) update_find_count();
+	if (find_dialog()) update_find_count();
 	if (search_dialog()) queue_search(FALSE);
 	title();
 	return 0;
@@ -814,7 +829,13 @@ static BOOL save_document(BOOL as)
 	}
 	if (!report(error)) return FALSE;
 	doc.missing = FALSE;
+	if (replacing.files && same) {
+		IndexedFile *stamp = &replacing.index.entries[replacing.file];
+		stamp->size = disk_version.nFileSizeLow;
+		stamp->written = disk_version.ftLastWriteTime;
+	}
 	if (!same) {
+		end_replace();
 		restore_bookmarks(NULL,name);
 		bookmarks_changed = TRUE;
 	}
@@ -1010,7 +1031,7 @@ static void switch_header_source(void)
 
 static Document *active_document(void)
 {
-	return palette ? &query : &doc;
+	return replacement_focus ? &replace_input : palette ? &query : &doc;
 }
 
 static void move_caret(Document *d, int pos, BOOL extend)
@@ -1020,13 +1041,14 @@ static void move_caret(Document *d, int pos, BOOL extend)
 	if (!extend) d->anchor = pos;
 	if (d == &doc && snippet.count && !inside_stop(min(pos,d->anchor), max(pos,d->anchor)))
 		end_snippet();
-	if (d == &query) reset_blink();
+	if (d != &doc) reset_blink();
 	else reveal();
 }
 
 static void text_changed(Document *d)
 {
 	if (d == &query) filter_palette(TRUE);
+	else if (d == &replace_input) reset_blink();
 	else {
 		goal = -1;
 		reveal();
@@ -1135,7 +1157,7 @@ static void edit(const wchar_t *s, int n, int operation)
 	Document *d = active_document();
 	BOOL multi = d == &doc && caret_count;
 	int total = multi ? caret_count : 1;
-	if (d == &query && n) {
+	if (d != &doc && n) {
 		int limit = MAX_PATH-1-(d->length-abs(d->cursor-d->anchor));
 		int size = 0;
 		while (size < n && size < limit && s[size] >= 32 && s[size] != 0x85 &&
@@ -1238,7 +1260,7 @@ static void paste(const Document *d)
 	int n = 0;
 	if (src) {
 		size_t limit = GlobalSize(h)/sizeof(*src);
-		if (d == &query && limit > MAX_PATH) limit = MAX_PATH;
+		if (d != &doc && limit > MAX_PATH) limit = MAX_PATH;
 		size_t len = wcsnlen(src, limit);
 		if (len <= max_units) text = malloc((2*len+1)*sizeof(*text));
 		if (text) {
@@ -1351,6 +1373,7 @@ static void command(int id)
 	}
 	case cmd_line: show_palette(line_palette); break;
 	case cmd_find: show_palette(find_palette); break;
+	case cmd_find_replace: show_palette(replace_palette); break;
 	case cmd_find_next: case cmd_find_previous:
 		if (finder.pattern) find_in_document(FALSE,id == cmd_find_previous);
 		else show_palette(find_palette);
@@ -1417,7 +1440,7 @@ static BOOL navigate(Document *d, Caret *caret, int key, BOOL ctrl, BOOL shift)
 		else p = ctrl ? word_boundary(d, p, FALSE) : following(d,p);
 		break;
 	case VK_HOME: {
-		if (ctrl || d == &query) { p = 0; break; }
+		if (ctrl || d != &doc) { p = 0; break; }
 		int first = first_nonblank(d, row);
 		p = first < 0 || p == first ? d->lines[row] : first;
 		break;
@@ -1534,6 +1557,13 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		if (w == hint_key) { hint_key = 0; hide_hints(); return 0; }
 		break;
 	case WM_KEYDOWN:
+		if (replacing.remaining) {
+			if (w == VK_ESCAPE) { end_replace(); return 0; }
+			if (w == VK_UP || w == VK_DOWN) {
+				select_replacement(w == VK_UP ? -1 : 1);
+				return 0;
+			}
+		}
 		if (!palette || !palette_key((int)w)) key_down((int)w);
 		return 0;
 	case WM_CHAR: {
@@ -1542,6 +1572,8 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		high = 0;
 		if (IS_HIGH_SURROGATE(c)) high = c;
 		else if (IS_LOW_SURROGATE(c)) { if (pair[0]) edit(pair, 2, 0); }
+		else if (c == '\r' && replacing.remaining) replace_current();
+		else if (c == '\t' && palette == replace_palette) return 0;
 		else if (c == '\r' && palette) accept_result(selected);
 		else if (c == '\r') edit(NULL,0,newline);
 		else if (c == '\t' && !palette && snippet.count) jump_stop(GetKeyState(VK_SHIFT) < 0);
@@ -1561,10 +1593,13 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 				return 0;
 			}
 			if (down && y >= p.list) {
-				if (palette == find_palette) {
+				if (find_dialog()) {
 					int width = find_button_width(p), dx = x-p.x-pad;
-					if (y < p.list+p.row && dx >= 0 && dx < 3*width)
-						toggle_find(1u<<(dx/width));
+					if (y < p.list+p.row && dx >= 0 && width > 0) {
+						int button = dx/width;
+						if (button < 3) toggle_find(1u<<button);
+						else if (button == 3 && palette == replace_palette) toggle_replace_scope();
+					}
 					return 0;
 				}
 				if (results > p.visible && x >= p.x+p.w-pad) return 0;
@@ -1580,12 +1615,13 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 				toggle_search_mode();
 				return 0;
 			}
-			scroll_query(p.cells);
+			if (down && palette == replace_palette) focus_replacement(y >= p.y+2*pad+p.row+pad/2);
 			x -= p.x+2*pad;
-			offset = query_left;
+			offset = scroll_input(active_document(),p.cells);
 			row = 0;
 		} else {
 			if (down && y < tab_height()) {
+				if (replacing.remaining && x >= replace_banner(client_width,FALSE)) return 0;
 				int size = tab_size(), index = first_tab+x/size;
 				if (index < tab_count && (index-first_tab+1)*size <= client_width) activate_tab(index);
 				return 0;
@@ -1677,6 +1713,7 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 	int cursor = doc.cursor;
 	unsigned long long revision = doc.revision;
 	LRESULT result = handle_message(hwnd,msg,w,l);
+	if (replacing.remaining && !replace_selection_valid()) end_replace();
 	if (id != document_id || cursor != doc.cursor || revision != doc.revision)
 		record_position();
 	handling = FALSE;
@@ -1822,6 +1859,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 	free(cursor_motion);
 	close_palette();
 	finish_search();
+	end_replace();
 	free_find();
 	free_tabs();
 	return result;

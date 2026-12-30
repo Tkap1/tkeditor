@@ -7,7 +7,6 @@ typedef struct {
 } SearchHit;
 
 static wchar_t last_query[MAX_PATH], last_symbol_query[MAX_PATH];
-static BOOL symbols_all;
 // Keep the previous ranking only through the selected hit. The worker
 // reads this snapshot while the UI can still edit or dismiss the query.
 typedef struct {
@@ -42,7 +41,9 @@ static struct {
 	Document buffer;
 	SearchEdit *edits;
 	int edit_count;
-	BOOL symbols, local;
+	BOOL symbols, local, replacing;
+	UINT options;
+	FindRanges *ranges;
 	BOOL definition;
 	BOOL hint_lookup;
 	HintList hints;
@@ -371,6 +372,20 @@ static void scan_document(SearchFile *file, int i, const Document *d, URegularEx
 	file->count = n;
 }
 
+static void scan_find_matches(SearchFile *file, int i, const Document *d, URegularExpression *pattern)
+{
+	UErrorCode status = U_ZERO_ERROR;
+	uregex_setText(pattern,d->text,d->length,&status);
+	if (scan.options & find_regex) uregex_setMatchCallback(pattern,limit_find,NULL,&status);
+	int a, b;
+	while (!scan.cancel && advance_find(pattern,&status)) {
+		if (read_find_match(d,pattern,scan.options,&a,&b,&status)) ++scan.ranges[i].count;
+	}
+	if (U_FAILURE(status)) file->failed = TRUE;
+	status = U_ZERO_ERROR;
+	uregex_setText(pattern,L"",0,&status);
+}
+
 static DWORD WINAPI scan_files(void *arg)
 {
 	URegularExpression **rules = arg;
@@ -400,6 +415,7 @@ static DWORD WINAPI scan_files(void *arg)
 		}
 		if (scan.hint_lookup) scan_functions(&scan.hints,d,FALSE,scan.edit_count+1+i,&scan.cancel);
 		else if (scan.definition) file->definition_pos = 1+definition_position(d,scan.pattern,&scan.cancel);
+		else if (scan.replacing) scan_find_matches(file,i,d,rules[0]);
 		else scan_document(file,i,d,rules);
 		if (discard) destroy_document(&file->doc);
 	}
@@ -545,6 +561,10 @@ static void run_search(void)
 		scan.error = L"Cannot index the launch directory";
 		return;
 	}
+	if (scan.replacing && cache_count) {
+		scan.ranges = calloc(cache_count,sizeof(*scan.ranges));
+		if (!scan.ranges) { scan.error = L"Cannot allocate search results"; return; }
+	}
 	scan.skipped = scan.index.skipped;
 	scan.current = indexed_path(&scan.index,scan.directory,scan.open_path);
 	for (int i = 0; i < scan.edit_count; ++i) {
@@ -579,6 +599,15 @@ static void run_search(void)
 				wcscpy_s(scan.destination,MAX_PATH,search_path(i));
 				break;
 			}
+		} else if (scan.replacing) {
+			for (int i = 0; i < cache_count; ++i) {
+				if (cache[i].skipped) ++scan.skipped;
+				if (cache[i].failed || scan.ranges[i].count > INT_MAX-scan.count) {
+					scan.error = L"Search exceeded regex or memory limits";
+					break;
+				}
+				scan.count += scan.ranges[i].count;
+			}
 		} else if (scan.symbols) collect_symbols(cache,cache_count);
 		else rank_hits();
 	}
@@ -600,12 +629,19 @@ static DWORD WINAPI search_thread(void *unused)
 	return 0;
 }
 
+static void free_replace_files(FindRanges *ranges, FileIndex *index)
+{
+	if (ranges) for (int i = 0; i < index->count; ++i) free_ranges(&ranges[i]);
+	free(ranges);
+	free_index(index);
+}
+
 static void clear_search(void)
 {
 	free_hints(&scan.hints);
 	free_patterns(scan.rules,scan.rule_count);
 	free_names(scan.names,scan.count);
-	free_index(&scan.index);
+	free_replace_files(scan.ranges,&scan.index);
 	free_blacklist(&scan.blacklist);
 	for (int i = 0; i < scan.edit_count; ++i) destroy_document(&scan.edits[i].buffer);
 	free(scan.edits);
@@ -734,6 +770,15 @@ static void poll_search(void)
 			return;
 		}
 		else if (scan.definition) { finish_definition(); return; }
+		else if (scan.replacing) {
+			KillTimer(window,3);
+			finder.waiting = FALSE;
+			finder.matches = scan.count;
+			finder.message = scan.error;
+			if (finder.submit_pending) begin_replace();
+			redraw();
+			return;
+		}
 		else {
 			KillTimer(window,3);
 			if (scan.symbols) {
@@ -760,10 +805,21 @@ static void poll_search(void)
 	scan.hint_lookup = hints_pending;
 	scan.definition = *definition.name != 0;
 	scan.symbols = palette == symbol_palette;
+	scan.replacing = replace_all_files;
 	scan.local = scan.symbols && !symbols_all;
 	if (scan.hint_lookup) {
 		scan.hints.first = max(0,top-rows);
 		scan.hints.last = min(doc.count-1,top+2*rows);
+	} else if (scan.replacing) {
+		scan.options = finder.options;
+		scan.rules = malloc(sizeof(*scan.rules));
+		if (!scan.rules || !(scan.rules[0] = compile_find())) {
+			if (!scan.rules) finder.message = L"Cannot allocate search pattern";
+			finder.waiting = finder.submit_pending = FALSE;
+			redraw();
+			return;
+		}
+		scan.rule_count = 1;
 	} else if (scan.symbols) {
 		int count = settings[0].symbol_count + settings[1].symbol_count;
 		if (!count) { scan.error = L"No add_symbol rules in .tkeditor"; redraw(); return; }
@@ -774,7 +830,7 @@ static void poll_search(void)
 		forget_results(&previous_search);
 	scan.current = -1;
 	scan.width = tab_width;
-	scan.regex = !scan.hint_lookup && !scan.definition && !scan.symbols && regex_mode;
+	scan.regex = !scan.replacing && !scan.hint_lookup && !scan.definition && !scan.symbols && regex_mode;
 	if (!scan.hint_lookup) wcscpy_s(scan.pattern,MAX_PATH,scan.definition ? definition.name : query.text);
 	wcscpy_s(scan.directory,MAX_PATH,root);
 	wcscpy_s(scan.open_path,MAX_PATH,path);
@@ -783,6 +839,10 @@ static void poll_search(void)
 		worker = CreateThread(NULL,0,search_thread,NULL,0,NULL);
 		if (worker) SetTimer(window,3,100,NULL); // Fallback for missed notifications.
 		else scan.error = L"Cannot start search";
+	}
+	if (scan.replacing && !worker) {
+		finder.waiting = finder.submit_pending = FALSE;
+		finder.message = scan.error;
 	}
 	if ((scan.definition || scan.hint_lookup) && !worker) {
 		free_hints(&hints);

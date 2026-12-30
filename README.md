@@ -26,6 +26,7 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Open Local Settings | — | Open the launch directory's `.tkeditor`. |
 | Exit | Alt+F4 | Close the editor and prompt for unsaved changes. |
 | Find | Ctrl+F | Count matches in the current document. Press Enter to select the first. |
+| Find and Replace | Ctrl+H | Review and replace matches one at a time in the current file or workspace. |
 | Find Next | F3 | Select the next match of the last submitted search. |
 | Find Previous | Shift+F3 | Select the previous match. |
 | Global Search | Ctrl+Shift+F | Search workspace files with fuzzy matching or regex. |
@@ -313,7 +314,7 @@ Each launch directory has a separate bookmark file under `%LOCALAPPDATA%\tkedito
 
 ### Tabs
 
-Opening a file adds a tab or activates the existing tab for that full path. The first file replaces the untouched startup buffer. Each tab keeps its edits, undo history, selections, cursors, snippet stops and scroll position. Global Search and All Files symbol searches include unsaved edits in indexed files across tabs.
+Opening a file adds a tab or activates the existing tab for that full path. The first file replaces the untouched startup buffer. Each tab keeps its edits, undo history, selections, cursors, snippet stops and scroll position. Global Search, Find and Replace, and All Files symbol searches include unsaved edits in indexed files across tabs.
 
 Scroll the mouse wheel over the tab strip to cycle through tabs. Navigation wraps at both ends.
 
@@ -370,6 +371,16 @@ Click an option or use its shortcut. All three are off by default.
 
 **Up** and **Down** cycle through submitted queries. Reopening Find selects the last query for easy replacement. The query and history stay in memory for this session only. The three options persist in `%LOCALAPPDATA%\tkeditor\preferences.ini`. F3 uses the last submitted options until Enter starts another search.
 
+### Find and Replace
+
+**Ctrl+H** opens two fields. Enter the search above and the replacement below. **Tab**, **Shift+Tab**, or a click switches fields. The live count uses Find's case, whole-word, and regex options without moving the document cursor. The replacement is literal even in regex mode. Leave it empty to delete matches.
+
+Each search starts in **This file**. Press **F6** or click the scope button to switch to **All files**. The workspace search includes unsaved edits in indexed tabs and follows the search exclusions.
+
+Press **Enter** to select the first match and start review. A reminder appears in the tab bar. **Up** and **Down** visit the previous and next remaining matches, wrapping across files. **Enter** replaces the selection and advances. Replaced text is excluded from this review. **Esc** stops early and keeps the edits. Review also ends after the last replacement or if you change the document selection yourself.
+
+Each replacement is one undo step in its tab. Save each changed file when ready. The command name for remapping is `find_replace`.
+
 ### Cursor history
 
 Cursor history tracks the primary caret. History lasts for the current session and is independent of text undo and redo.
@@ -421,7 +432,7 @@ Go to Symbol remembers its query and selection for the current session independe
 
 ### Excluding folders and files from search
 
-Add one rule per name to the global or local `.tkeditor`. Both lists apply together to **Global Search** and **Go to Symbol** in **All Files** mode. Saving the settings refreshes an open search.
+Add one rule per name to the global or local `.tkeditor`. Both lists apply to **Global Search**. **Go to Symbol** and **Find and Replace** also use them in **All files** mode. Saving the settings refreshes an open search.
 
 ```text
 add_blacklist_folder: "foo";
@@ -529,7 +540,7 @@ Use one tab per indentation level in C sources, headers, shaders and the build s
 - `snippets.h` expands the selected template, tracks numbered stops in document order and applies linked changes through the document's range replacement and undo code. Active stops are independent of settings reloads.
 - `cursors.h` creates and merges ordered cursor ranges. Multi-cursor edits and linked snippets share the batch replacement code in `document.h`. Undo stores the full span between the first and last edit, so edits across many lines can use more memory.
 - `palette.h` defines the action list, ranking, result navigation and Direct3D overlay. Dialogs use antialiased rounded corners and a soft, translucent shadow. The active input field uses a separate `Document` with the shared editing handlers in `tkeditor.c`. Only visible results need match highlights.
-- `find.h` handles current-document matching, navigation, session history and persistent Find options.
+- `find.h` handles matching, navigation, session history and persistent Find options. `replace.h` tracks the remaining matches during interactive replacement.
 - `navigation.h` tracks cursor positions across tabs and reopens closed files by path.
 - `hints.h` matches calls to function signatures and maps positions between the original text and the displayed labels.
 - `search.h` distributes files across background threads, caches decoded text and merges per-file matches by score. Equal scores retain path, line and character order. It also manages previews and jump destinations.

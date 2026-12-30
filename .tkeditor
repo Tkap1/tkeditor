@@ -50,6 +50,7 @@ add_blacklist_file: ".+\.funcs";
 open_file: "Ctrl+P";
 switch_between_header_and_source: "Ctrl+I";
 find: "Ctrl+F";
+find_replace: "Ctrl+H";
 find_next: "F3";
 find_previous: "Shift+F3";
 global_search: "Ctrl+Shift+F";

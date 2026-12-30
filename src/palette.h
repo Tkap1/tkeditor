@@ -1,11 +1,25 @@
 #pragma once
 
 typedef struct { int index, score; } Match;
-static enum Palette { hidden, action_palette, file_palette, line_palette, snippet_palette, python_palette, search_palette, symbol_palette, find_palette } palette;
+static enum Palette { hidden, action_palette, file_palette, line_palette, snippet_palette, python_palette, search_palette, symbol_palette, find_palette, replace_palette } palette;
 static const Snippet **choices;
 static int choice_count;
 static FileIndex files;
-static Document query;
+static Document query, replace_input;
+static BOOL symbols_all;
+static BOOL replacement_focus, replace_all_files;
+static int replacement_left;
+
+static BOOL find_dialog(void)
+{
+	return palette == find_palette || palette == replace_palette;
+}
+
+static Document *active_document(void);
+static void edit(const wchar_t *s, int n, int operation);
+static void queue_search(BOOL typing);
+static void begin_replace(void);
+
 static CaretMotion query_motion;
 static BOOL reset_query_motion;
 static int query_left, results, selected, first_result;
@@ -35,8 +49,9 @@ static void close_palette(void);
 static void show_palette(enum Palette mode);
 static void select_result(int i);
 static void filter_palette(BOOL typing);
-#include "search.h"
 #include "find.h"
+#include "search.h"
+#include "replace.h"
 
 static const wchar_t *item_name(int index)
 {
@@ -49,6 +64,7 @@ static void refresh_search(void)
 {
 	if (palette == search_palette && results) remember_search();
 	if (search_dialog()) queue_search(FALSE);
+	if (replace_all_files) update_find_count();
 }
 
 static BOOL path_letter(wchar_t a, wchar_t b)
@@ -145,7 +161,7 @@ static void filter_palette(BOOL typing)
 {
 	int count = item_count(palette);
 	results = selected = first_result = 0;
-	if (palette == find_palette) {
+	if (find_dialog()) {
 		update_find_count();
 		finder.index = typing || !finder.count ? -1 : 0;
 	}
@@ -177,7 +193,14 @@ static void close_palette(void)
 {
 	hide_hints();
 	if (*definition.name) cancel_search();
-	if (palette == find_palette) stop_find_count();
+	if (find_dialog()) stop_find_count();
+	if (palette == replace_palette) {
+		if (replace_all_files) cancel_search();
+		finder.submit_pending = finder.waiting = FALSE;
+		free_ranges(&finder.draft);
+		destroy_document(&replace_input);
+		replacement_focus = replace_all_files = FALSE;
+	}
 	if (search_dialog()) {
 		remember_search();
 		cancel_search();
@@ -220,19 +243,26 @@ static void refresh_snippets(void)
 
 static void show_palette(enum Palette mode)
 {
+	end_replace();
 	close_palette();
 	if (mode == file_palette && !report(build_index(&files, root, NULL, NULL))) return;
 	int count = item_count(mode);
 	if (count) matches = malloc(count*sizeof(Match));
 	const wchar_t *initial = mode == search_palette ? last_query :
 		mode == symbol_palette ? last_symbol_query : L"";
-	if (mode == find_palette && finder.count) initial = finder.terms[0];
+	if ((mode == find_palette || mode == replace_palette) && finder.count) initial = finder.terms[0];
 	if ((count && !matches) || !init_document(&query, initial, (int)wcslen(initial))) {
 		close_palette();
 		report(ERROR_OUTOFMEMORY);
 		return;
 	}
 	palette = mode;
+	if (mode == replace_palette && !init_document(&replace_input,NULL,0)) {
+		close_palette();
+		report(ERROR_OUTOFMEMORY);
+		return;
+	}
+	replacement_left = 0;
 	query.cursor = query.length;
 	query_left = 0;
 	reset_query_motion = TRUE;
@@ -261,12 +291,13 @@ static Layout palette_layout(void)
 		extra = row+pad+context*gpu.ch;
 	}
 	int visible = max(1,min(results,limit));
-	if (palette == find_palette) visible = limit = 2;
+	if (find_dialog()) visible = limit = 2;
+	if (palette == replace_palette) extra = row+2*pad;
 	if (context) visible = limit;
 	int full_height = 4*pad+row+limit*row+extra;
 	int y = max(0,(r.bottom-full_height)/2);
 	int h = full_height-(limit-visible)*row;
-	return (Layout){(r.right-w)/2,y,w,h,row,y+3*pad+row+(context ? row : 0),
+	return (Layout){(r.right-w)/2,y,w,h,row,y+3*pad+row+(context ? row : 0)+(palette == replace_palette ? extra : 0),
 		visible,max(1,(w-4*pad)/gpu.cw),context};
 }
 
@@ -281,8 +312,9 @@ static void select_result(int i)
 
 static void accept_result(int i)
 {
-	if (palette == find_palette) {
-		if (submit_find()) find_in_document(TRUE,FALSE);
+	if (find_dialog()) {
+		if (palette == replace_palette) begin_replace();
+		else if (submit_find()) find_in_document(TRUE,FALSE);
 		return;
 	}
 	if (palette == line_palette) {
@@ -331,14 +363,33 @@ static void toggle_search_mode(void)
 	filter_palette(FALSE);
 }
 
+static void focus_replacement(BOOL focus)
+{
+	replacement_focus = focus;
+	reset_query_motion = TRUE;
+	reset_blink();
+}
+
+static void toggle_replace_scope(void)
+{
+	if (replace_all_files) cancel_search();
+	replace_all_files = !replace_all_files;
+	update_find_count();
+	redraw();
+}
+
 static BOOL palette_key(int key)
 {
-	if (palette == find_palette) {
+	if (palette == replace_palette) {
+		if (key == VK_TAB) { focus_replacement(!replacement_focus); return TRUE; }
+		if (key == VK_F6) { toggle_replace_scope(); return TRUE; }
+	}
+	if (find_dialog()) {
 		switch (key) {
 		case VK_F2: toggle_find(find_case); return TRUE;
 		case VK_F4: toggle_find(find_word); return TRUE;
 		case VK_F5: toggle_find(find_regex); return TRUE;
-		case VK_UP: case VK_DOWN: cycle_find(key == VK_UP); return TRUE;
+		case VK_UP: case VK_DOWN: if (!replacement_focus) cycle_find(key == VK_UP); return TRUE;
 		}
 	}
 	if (key == VK_F2 && search_dialog()) { toggle_search_mode(); return TRUE; }
@@ -358,14 +409,13 @@ static BOOL palette_key(int key)
 	return TRUE;
 }
 
-static void scroll_query(int cells)
+static int scroll_input(Document *d, int cells)
 {
-	int col = column_of(&query, query.cursor);
-	query_left = max(col-cells+1, min(query_left, col));
-	if (query_left) {
-		int end = column_of(&query, query.length);
-		query_left = min(query_left, max(0,end-cells+1));
-	}
+	int *offset = d == &query ? &query_left : &replacement_left;
+	int col = column_of(d,d->cursor);
+	*offset = max(col-cells+1,min(*offset,col));
+	if (*offset) *offset = min(*offset,max(0,column_of(d,d->length)-cells+1));
+	return *offset;
 }
 
 static void rounded_box(int x, int y, int w, int h, int radius, UINT color)
@@ -511,7 +561,7 @@ static RECT scroll_thumb(Layout p)
 
 static int find_button_width(Layout p)
 {
-	return (p.w-2*pad)/3;
+	return (p.w-2*pad)/(palette == replace_palette ? 4 : 3);
 }
 
 static void paint_find(Layout p, int x)
@@ -520,12 +570,13 @@ static void paint_find(Layout p, int x)
 	static const wchar_t *compact[] = {L"F2 Aa",L"F4 Word",L"F5 .*"};
 	int width = find_button_width(p);
 	int cells = (width-pad)/gpu.cw;
-	for (int i = 0; i < 3; ++i) {
-		BOOL on = finder.options & (1u<<i);
+	for (int i = 0; i < (palette == replace_palette ? 4 : 3); ++i) {
+		BOOL on = i == 3 ? replace_all_files : (finder.options & (1u<<i)) != 0;
 		int button = p.x+pad+i*width;
 		rounded_box(button+2,p.list,width-4,p.row,5,on ? ui.selection : ui.input);
 		if (on && width > pad) draw_quad(button+pad/2,p.list+p.row-2,width-pad,2,ui.accent,0);
-		const wchar_t *name = cells >= 13 ? labels[i] : compact[i];
+		const wchar_t *name = i == 3 ? (on ? L"F6 All files" : cells >= 12 ? L"F6 This file" : L"F6 File") :
+			cells >= 13 ? labels[i] : compact[i];
 		int offset = max(0,(width-(int)wcslen(name)*gpu.cw)/2);
 		label(button+offset,p.list+4,name,cells,on ? ui.accent : ui.option,NULL);
 	}
@@ -536,15 +587,37 @@ static void paint_find(Layout p, int x)
 	}
 	if (query.length) {
 		wchar_t count[32];
-		int n = finder.counter ? swprintf_s(count,_countof(count),L"Counting...") :
+		int n = finder.counter || finder.waiting ? swprintf_s(count,_countof(count),L"Counting...") :
 			swprintf_s(count,_countof(count),L"%d %s",finder.matches,finder.matches == 1 ? L"match" : L"matches");
-		label(x,y,count,p.cells,finder.matches || finder.counter ? ui.accent : ui.error,NULL);
+		label(x,y,count,p.cells,finder.matches || finder.counter || finder.waiting ? ui.accent : ui.error,NULL);
 		x += (n+3)*gpu.cw;
 		cells_left -= n+3;
 	}
-	if (cells_left >= 13)
+	if (palette == replace_palette)
+		label(x,y,L"Tab switches fields   Enter starts review",cells_left,ui.muted,NULL);
+	else if (cells_left >= 13)
 		label(x,y,cells_left >= 35 ? L"Enter to find   Up/Down for history" : L"Enter to find",
 			cells_left,ui.muted,NULL);
+}
+
+static void paint_input(Layout p, Document *d, const wchar_t *hint, int y, double now, BOOL *moving)
+{
+	BOOL active = d == active_document();
+	int x = p.x+2*pad;
+	rounded_box(p.x+pad,y,p.w-2*pad,p.row+pad,7,active ? ui.border : ui.thumb);
+	rounded_box(p.x+pad+1,y+1,p.w-2*pad-2,p.row+pad-2,6,ui.input);
+	y += (p.row+pad-gpu.ch)/2;
+	int offset = scroll_input(d,p.cells);
+	int start = position_at(d, 0, offset);
+	int col = column_of(d, d->cursor)-offset;
+	int anchor = column_of(d, d->anchor)-offset;
+	int a = max(0, min(anchor,col)), b = min(p.cells, max(anchor,col));
+	if (a < b) draw_quad(x+a*gpu.cw,y,(b-a)*gpu.cw,gpu.ch,ui.selection,0);
+	label(x,y,d->length ? d->text+start : hint,p.cells,d->length ? ui.text : ui.muted,NULL);
+	if (!active) return;
+	paint_cursor(&query_motion,col,0,x,y,p.cells-1,now,
+		reset_query_motion || !cursor_smoothness || query_motion.x.target >= p.cells,GetFocus() == window,moving);
+	reset_query_motion = FALSE;
 }
 
 static void paint_palette(double now, BOOL *moving)
@@ -555,27 +628,18 @@ static void paint_palette(double now, BOOL *moving)
 	int x = p.x+2*pad, y = p.y+pad;
 	draw_rounded_rect(p.x,p.y+4,p.w,p.h,12,0x64000000u,10);
 	rounded_box(p.x,p.y,p.w,p.h,12,ui.panel);
-	rounded_box(p.x+pad,y,p.w-2*pad,p.row+pad,7,ui.border);
-	rounded_box(p.x+pad+1,y+1,p.w-2*pad-2,p.row+pad-2,6,ui.input);
-	y += (p.row+pad-gpu.ch)/2;
 	const wchar_t *hint = palette == symbol_palette ? L"Search symbols" :
 		palette == search_palette ? L"Search file contents" :
+		palette == replace_palette ? L"Find" :
 		palette == find_palette ? L"Find in current file" :
 		palette == line_palette ? L"Go to line" :
 		palette == snippet_palette ? L"Search snippets" :
 		palette == python_palette ? L"Search Python snippets" :
 		palette == action_palette ? L"Search commands" :
 		files.skipped ? L"Search files (partial index)" : L"Search files";
-	scroll_query(p.cells);
-	int start = position_at(&query, 0, query_left);
-	int col = column_of(&query, query.cursor)-query_left;
-	int anchor = column_of(&query, query.anchor)-query_left;
-	int a = max(0, min(anchor,col)), b = min(p.cells, max(anchor,col));
-	if (a < b) draw_quad(x+a*gpu.cw,y,(b-a)*gpu.cw,gpu.ch,ui.selection,0);
-	label(x,y,query.length ? query.text+start : hint,p.cells,query.length ? text_color : muted,NULL);
-	paint_cursor(&query_motion,col,0,x,y,p.cells-1,now,
-		reset_query_motion || !cursor_smoothness || query_motion.x.target >= p.cells,GetFocus() == window,moving);
-	reset_query_motion = FALSE;
+	paint_input(p,&query,hint,y,now,moving);
+	if (palette == replace_palette)
+		paint_input(p,&replace_input,L"Replace with",y+p.row+2*pad,now,moving);
 	RECT thumb = scroll_thumb(p);
 	if (thumb.bottom > thumb.top) {
 		int width = thumb.right-thumb.left;
@@ -583,7 +647,7 @@ static void paint_palette(double now, BOOL *moving)
 		rounded_box(thumb.left,thumb.top,width,thumb.bottom-thumb.top,width/2,ui.thumb);
 	}
 	if (search_dialog()) { paint_search(p,x); return; }
-	if (palette == find_palette) { paint_find(p,x); return; }
+	if (find_dialog()) { paint_find(p,x); return; }
 	if (palette == line_palette) {
 		wchar_t range[64];
 		swprintf_s(range, _countof(range), L"Enter a line number from 1 to %d", doc.count);
