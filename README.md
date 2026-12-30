@@ -70,6 +70,8 @@ scroll_smoothness: 0.15;
 
 In this example the document caret takes half a second to reach its new position, and vertical scrolling takes 0.15 seconds. Each new movement starts from the current visual position. Typing, selections and navigation take effect immediately. Switching tabs snaps to the saved view.
 
+Document carets are four pixels wide. Dialog input fields use a three-pixel caret.
+
 When `cursor_smoothness` is greater than zero, each moving caret leaves a continuous cyan trail that fades over 200 ms. The trail rounds bends between sampled positions and covers the full caret height during vertical movement. Adjacent sections share edges through turns, and the shader antialiases the outline while keeping text pixel-aligned. The trail stays connected during large jumps such as Page Down. Scrolling alone creates no trail.
 
 ### Text colors
@@ -92,7 +94,9 @@ The editor recognizes single and double quotes and backslash escapes. Comment ma
 
 This is a lightweight highlighter. Only block comments span lines. It does not parse language-specific raw strings, triple quotes or nested comments.
 
-Edit **`.tkeditor` beside `tkeditor.exe`** in the project root for global settings. If this file is missing, the build copies `.tkeditor.example` into place. Rebuilding preserves your changes. The supplied example rule colors both sequences red.
+You can share **`tkeditor.exe` by itself**. On startup, if `.tkeditor` is missing beside the executable, tkeditor creates it from the embedded `.tkeditor.example` template and loads it immediately. Only the global file is created automatically. If the folder is read-only, tkeditor shows a warning and continues running. Existing settings, including an intentionally empty file, survive launches and rebuilds.
+
+Edit the global `.tkeditor` to customize the defaults. This example rule colors both sequences red.
 
 ```text
 "return|break": 0xFF0000;

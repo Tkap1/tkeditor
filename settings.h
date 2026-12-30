@@ -339,6 +339,27 @@ static void init_settings(const wchar_t *directory)
 	}
 }
 
+static DWORD ensure_global_settings(void)
+{
+	const wchar_t *file = settings[0].file;
+	if (!*file) return ERROR_BAD_PATHNAME;
+	if (GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES) return ERROR_SUCCESS;
+	DWORD error = GetLastError();
+	if (error != ERROR_FILE_NOT_FOUND) return error;
+
+	HRSRC resource = FindResourceW(NULL,MAKEINTRESOURCEW(2),RT_RCDATA);
+	if (!resource) return GetLastError();
+	HGLOBAL data = LoadResource(NULL,resource);
+	if (!data) return GetLastError();
+	const void *bytes = LockResource(data);
+	DWORD size = SizeofResource(NULL,resource);
+	if (!bytes || !size) return ERROR_RESOURCE_DATA_NOT_FOUND;
+	// No expected version means another launch can win the race safely.
+	FileVersion saved;
+	error = write_version(file,bytes,size,NULL,&saved);
+	return error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS ? ERROR_SUCCESS : error;
+}
+
 static int skip_quoted(const wchar_t *text, int i, int length)
 {
 	wchar_t quote = text[i++];

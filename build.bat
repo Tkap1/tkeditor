@@ -11,7 +11,7 @@ for %%s in (vs ps) do (
 rc /nologo /fo build\tkeditor.res tkeditor.rc || exit /b 1
 cl /nologo /std:c17 /utf-8 /O2 /W4 /DUNICODE /D_UNICODE /Fo:build\tkeditor.obj /Fe:build\tkeditor.exe tkeditor.c build\tkeditor.res user32.lib gdi32.lib comdlg32.lib d3d11.lib dxguid.lib /link /SUBSYSTEM:WINDOWS || exit /b 1
 if /i "%1"=="test" (
-	cl /nologo /std:c17 /utf-8 /O2 /W4 /DUNICODE /D_UNICODE /Fo:build\tests.obj /Fe:build\tests.exe tests.c user32.lib gdi32.lib comdlg32.lib d3d11.lib dxguid.lib /link /SUBSYSTEM:CONSOLE || exit /b 1
+	cl /nologo /std:c17 /utf-8 /O2 /W4 /DUNICODE /D_UNICODE /Fo:build\tests.obj /Fe:build\tests.exe tests.c build\tkeditor.res user32.lib gdi32.lib comdlg32.lib d3d11.lib dxguid.lib /link /SUBSYSTEM:CONSOLE || exit /b 1
 	build\tests.exe || exit /b 1
 )
 copy /y build\tkeditor.exe tkeditor.exe >nul || exit /b 1

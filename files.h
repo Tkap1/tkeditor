@@ -121,6 +121,36 @@ static DWORD load_file(Document *d, const wchar_t *path)
 	return load_version(d, path, NULL);
 }
 
+static DWORD write_version(const wchar_t *path, const void *bytes, DWORD size,
+	const FileVersion *expected, FileVersion *saved)
+{
+	// Write beside the destination so a short write cannot truncate the original.
+	wchar_t temp[MAX_PATH+32];
+	swprintf_s(temp, _countof(temp), L"%s.%08lx.tmp", path, GetCurrentProcessId());
+	HANDLE f = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f == INVALID_HANDLE_VALUE) return GetLastError();
+	DWORD error = ERROR_SUCCESS;
+	DWORD written;
+	if (!WriteFile(f, bytes, size, &written, NULL)) error = GetLastError();
+	else if (written != size) error = ERROR_WRITE_FAULT;
+	else if (!FlushFileBuffers(f)) error = GetLastError();
+	CloseHandle(f);
+	FileVersion written_version = {0}, current;
+	if (!error) error = file_version(temp, &written_version);
+	// Recheck after encoding and flushing, immediately before replacing the destination.
+	if (!error && expected) {
+		error = file_version(path, &current);
+		if (!error && !same_version(expected, &current)) error = ERROR_REVISION_MISMATCH;
+	}
+	DWORD flags = MOVEFILE_WRITE_THROUGH;
+	if (expected) flags |= MOVEFILE_REPLACE_EXISTING;
+	if (!error && !MoveFileExW(temp, path, flags))
+		error = GetLastError();
+	if (error) DeleteFileW(temp);
+	else *saved = written_version;
+	return error;
+}
+
 static DWORD save_version(Document *d, const wchar_t *path, const FileVersion *expected, FileVersion *saved)
 {
 	UINT encoding = d->cp1252 ? 1252 : CP_UTF8;
@@ -142,30 +172,8 @@ static DWORD save_version(Document *d, const wchar_t *path, const FileVersion *e
 
 	if (replaced) { error = ERROR_NO_UNICODE_TRANSLATION; goto done; }
 
-	// Write beside the destination so a short write cannot truncate the original.
-	wchar_t temp[MAX_PATH+32];
-	swprintf_s(temp, _countof(temp), L"%s.%08lx.tmp", path, GetCurrentProcessId());
-	HANDLE f = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (f == INVALID_HANDLE_VALUE) { error = GetLastError(); goto done; }
-	DWORD written, size = len+prefix;
-	if (!WriteFile(f, bytes, size, &written, NULL)) error = GetLastError();
-	else if (written != size) error = ERROR_WRITE_FAULT;
-	else if (!FlushFileBuffers(f)) error = GetLastError();
-	CloseHandle(f);
-	FileVersion written_version = {0}, current;
-	if (!error) error = file_version(temp, &written_version);
-	// Recheck after encoding and flushing, immediately before replacing the destination.
-	if (!error && expected) {
-		error = file_version(path, &current);
-		if (!error && !same_version(expected, &current)) error = ERROR_REVISION_MISMATCH;
-	}
-	DWORD flags = MOVEFILE_WRITE_THROUGH;
-	if (expected) flags |= MOVEFILE_REPLACE_EXISTING;
-	if (!error && !MoveFileExW(temp, path, flags))
-		error = GetLastError();
-	if (error) DeleteFileW(temp);
-	else {
-		*saved = written_version;
+	error = write_version(path,bytes,len+prefix,expected,saved);
+	if (!error) {
 		CommentStyle style = comment_style(path);
 		if (style != d->comments) d->scanned_lines = 0;
 		d->comments = style;

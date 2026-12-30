@@ -18,7 +18,7 @@ static int top, left, rows, client_width, goal = -1;
 static double scroll_offset, cursor_smoothness, scroll_smoothness;
 static int first_slot, last_slot;
 static BOOL blink, needs_redraw, animating, frame_ready, resizing;
-enum { pad = 10, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
+enum { pad = 10, caret_width = 4, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
 	cmd_undo, cmd_redo, cmd_cut, cmd_copy, cmd_paste, cmd_all, cmd_exit, cmd_line, cmd_snippet,
 	cmd_delete_line, cmd_search, cmd_line_cursors, cmd_next_match, cmd_skip_match,
 	cmd_find, cmd_find_next, cmd_find_previous, cmd_global_settings, cmd_local_settings, cmd_symbols, cmd_python,
@@ -231,7 +231,7 @@ static void draw_caret(int pos, int origin, int y, int columns)
 	if (motion_count || palette || !blink || GetFocus() != window) return;
 	int x = column_of(&doc,pos)+hint_offset(pos)-left;
 	if (x >= 0 && x <= columns)
-		draw_quad(origin+x*gpu.cw,y,2,gpu.ch,RGB(118,216,232),0);
+		draw_quad(origin+x*gpu.cw,y,caret_width,gpu.ch,RGB(118,216,232),0);
 }
 
 static int paint_carets(int i, int begin, int end, int origin, int y, int columns)
@@ -304,7 +304,7 @@ static BOOL prepare_cursor_motion(void)
 static void paint_cursor_point(double x, double y, int origin, int columns, UINT opacity)
 {
 	if (opacity && x >= 0 && x <= columns && y > -1 && y <= rows+1)
-		draw_smooth_rect(origin+x*gpu.cw,tab_height()+pad+y*gpu.ch,2,gpu.ch,RGB(118,216,232),opacity);
+		draw_smooth_rect(origin+x*gpu.cw,tab_height()+pad+y*gpu.ch,caret_width,gpu.ch,RGB(118,216,232),opacity);
 }
 
 // Two passes of Chaikin corner cutting round turns while keeping both ends fixed.
@@ -353,7 +353,7 @@ static void paint_cursor_trail(CaretMotion *m, TrailPoint head, double now, doub
 	const double lifetime = 0.2;
 	double fade = 1-(now-head.time)/lifetime;
 	TrailSection points[4*(_countof(m->trail)+1)];
-	points[0] = (TrailSection){origin+head.x*gpu.cw+1,tab_height()+pad+(head.row-view+0.5)*gpu.ch,0,0,fade};
+	points[0] = (TrailSection){origin+head.x*gpu.cw+caret_width*0.5,tab_height()+pad+(head.row-view+0.5)*gpu.ch,0,0,fade};
 	int count = 1;
 	for (int i = 0; i < m->trail_count; ++i) {
 		if (fade <= 0) { m->trail_count = i; break; }
@@ -1639,6 +1639,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 	GetClientRect(window, &r);
 	SendMessageW(window, WM_SIZE, SIZE_RESTORED, MAKELPARAM(r.right,r.bottom));
 	init_settings(root);
+	if (ensure_global_settings())
+		MessageBoxW(window,L"Could not create .tkeditor beside tkeditor.exe. To save global settings, move the executable to a writable folder.",
+			L"tkeditor",MB_ICONWARNING);
 	if (*root) {
 		wchar_t name[MAX_PATH];
 		bookmark_filename(name,root);

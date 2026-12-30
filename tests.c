@@ -2085,6 +2085,17 @@ static void color_settings(void)
 	assert(GetTempFileNameW(L"build", L"glb", 0, settings[0].file));
 	assert(GetTempFileNameW(L"build", L"loc", 0, settings[1].file));
 	assert(DeleteFileW(settings[1].file));
+	assert(!ensure_global_settings());
+	Document generated = {0}, example = {0};
+	assert(!load_file(&generated,settings[0].file) && !generated.length);
+	assert(DeleteFileW(settings[0].file));
+	assert(!ensure_global_settings());
+	assert(!load_file(&generated,settings[0].file) && !load_file(&example,L".tkeditor.example"));
+	assert(generated.length && !wcscmp(generated.text,example.text));
+	assert(GetFileAttributesW(settings[1].file) == INVALID_FILE_ATTRIBUTES);
+	destroy_document(&generated);
+	destroy_document(&example);
+	puts("Embedded global settings creation and existing file preservation passed");
 	scroll_settings();
 	syntax_colors();
 	Document sample;
@@ -2652,12 +2663,12 @@ static void rendering(void)
 			for (int x = 0; x < (int)desc.Width; ++x) {
 				assert(line[x*4+3] == 255);
 				if (memcmp(line+x*4, ref+x*4, 4)) {
-					assert(x >= caret_x && x < caret_x+2 && y >= tab_height()+pad && y < tab_height()+pad+gpu.ch);
+					assert(x >= caret_x && x < caret_x+caret_width && y >= tab_height()+pad && y < tab_height()+pad+gpu.ch);
 					++changed;
 				}
 			}
 		}
-		assert(changed == (frame%2)*2*gpu.ch);
+		assert(changed == (frame%2)*caret_width*gpu.ch);
 		ID3D11DeviceContext_Unmap(gpu.ctx, (ID3D11Resource*)copy, 0);
 		assert(WaitForSingleObject(gpu.frame_event,2000) == WAIT_OBJECT_0);
 		assert(SUCCEEDED(IDXGISwapChain_Present(gpu.swap, 0, 0)));

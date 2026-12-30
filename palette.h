@@ -581,7 +581,7 @@ static void paint_palette(void)
 	int a = max(0, min(anchor,col)), b = min(p.cells, max(anchor,col));
 	if (a < b) draw_quad(x+a*gpu.cw,y,(b-a)*gpu.cw,gpu.ch,RGB(8,68,109),0);
 	label(x,y,query.length ? query.text+start : hint,p.cells,query.length ? white : muted,NULL);
-	if (blink && GetFocus() == window) draw_quad(x+col*gpu.cw,y,1,gpu.ch,white,0);
+	if (blink && GetFocus() == window) draw_quad(x+col*gpu.cw,y,caret_width-1,gpu.ch,white,0);
 	RECT thumb = scroll_thumb(p);
 	if (thumb.bottom > thumb.top) {
 		int width = thumb.right-thumb.left;
