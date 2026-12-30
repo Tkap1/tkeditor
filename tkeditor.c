@@ -329,10 +329,15 @@ static void draw_trail(TrailSection *points, int count, int capacity)
 			// A reversal can put the neighboring points at the same position.
 			dx = 1; dy = 0; length = 1;
 		}
-		double radius = 2.5+(gpu.ch*0.42-2.5)*fabs(dx)/length;
+		double radius = 2.5+(gpu.ch*(i ? 0.42 : 0.5)-2.5)*fabs(dx)/length;
 		points[i].nx = -dy*radius/length;
 		points[i].ny = dx*radius/length;
 	}
+	// Extend the tip to the leading edge of the caret. Use the original
+	// tangent so this doesn't change the normals at nearby bends.
+	double dx = points[1].x-points[0].x, dy = points[1].y-points[0].y;
+	double length = sqrt(dx*dx+dy*dy);
+	if (length > 0) points[0].y -= gpu.ch*0.5*dy/length;
 	for (int i = 1; i < count; ++i) {
 		TrailSection a = points[i-1], b = points[i];
 		if (max(a.y,b.y) < tab_height()-gpu.ch || min(a.y,b.y) > gpu.height+gpu.ch) continue;

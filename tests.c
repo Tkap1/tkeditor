@@ -2525,6 +2525,11 @@ static void rendering(void)
 	// A page-sized jump with no intermediate samples and the view scrolled by 10 rows.
 	trail.trail[0] = (TrailPoint){0,8,0.9};
 	paint_cursor_trail(&trail,(TrailPoint){0,22,1},1,10,360);
+	// Check the full height of the trail tip in both vertical directions.
+	for (int direction = -1; direction <= 1; direction += 2) {
+		trail.trail[0] = (TrailPoint){0,2+direction,0.9};
+		paint_cursor_trail(&trail,(TrailPoint){0,2,1},1,0,330+direction*10);
+	}
 	// A 3:4 diagonal split at (125.5,145.5), with a five-pixel half width.
 	TrailSection a = {85.5,115.5,-3,4,1}, b = {125.5,145.5,-3,4,1}, c = {165.5,175.5,-3,4,1};
 	draw_strip(a,b,TRUE,FALSE,1,RGB(255,255,255),1);
@@ -2565,6 +2570,10 @@ static void rendering(void)
 	BYTE *trace = (BYTE*)map.pData+(tab_height()+pad+2*gpu.ch+gpu.ch/2)*map.RowPitch+240*4;
 	assert(trace[4*gpu.cw] > trace[16*gpu.cw] && trace[16*gpu.cw] > trace[0]);
 	for (int x = 1; x <= 6*gpu.cw; ++x) assert(trace[x*4] > trace[0]);
+	for (int y = 0; y < gpu.ch; ++y) {
+		BYTE *line = (BYTE*)map.pData+(tab_height()+pad+2*gpu.ch+y)*map.RowPitch;
+		assert(line[320*4] > 150 && line[340*4] > 150);
+	}
 	for (int y = tab_height()+pad; y < 200; ++y) {
 		BYTE *line = (BYTE*)map.pData+y*map.RowPitch;
 		assert(line[360*4] > 100 && line[362*4] > 100);
