@@ -13,7 +13,9 @@ Use Windows 10 or 11 with the system ICU library (`icu.dll`), Visual Studio 2022
 
 The script uses the current Visual Studio developer environment or locates one with `vswhere`. It compiles the shaders into headers and builds one C translation unit in `build\`. The Windows SDK resource compiler (`rc.exe`) embeds `tkeditor.ico` through `tkeditor.rc`. The icon includes ten sizes from 16 to 256 pixels for the window, taskbar and Explorer. After the build and any requested tests succeed, it copies `tkeditor.exe` to the project root. The executable needs no external icon, shader files or font atlas.
 
-Run `.\build.bat test` to rebuild and run the tests. They exercise range edits, selection restoration, undo branches, line indexing across 5,000 edits, tabs, surrogate pairs, UTF-8 round trips, empty files, invalid input and a locked destination. A hidden Win32 window receives typing and backspace messages. The test reads the rendered glyph back from Direct3D and checks resizing. The native dialogs and interactive clipboard behavior require manual testing.
+Run `.\build.bat test` to rebuild and run the tests. They exercise range edits, selection restoration, undo branches, line indexing across 5,000 edits, tabs and surrogate pairs. A hidden Win32 window receives keyboard input. The tests read rendered glyphs back from Direct3D and check resizing. Native dialogs and the system clipboard still require manual testing.
+
+Save tests compare the exact bytes on disk against independently prepared files. They cover 60 combinations of UTF-8 with and without a byte order mark, Windows-1252, empty files, trailing whitespace, LF, CRLF, mixed endings and missing or repeated final newlines. Each case checks an unchanged save, an edit, undo, redo to a different path and a second save after reopening. Additional tests cover characters and line endings crossing the 4 KiB read boundary, invalid input, locked files and conflicting external writes. The window tests exercise Ctrl+S after Enter, paste and undo, plus both responses to the Windows-1252 conversion prompt.
 
 ## Launch and browse files
 

@@ -79,6 +79,130 @@ static void editing(void)
 	puts("Editing passed");
 }
 
+// Use binary CRT I/O as an independent reference. Never generate the expected
+// bytes through the editor's encoder or read them through its decoder.
+static void write_fixture(const wchar_t *name, const char *bytes, size_t size)
+{
+	FILE *f;
+	assert(!_wfopen_s(&f,name,L"wb"));
+	assert(fwrite(bytes,1,size,f) == size);
+	assert(!fclose(f));
+}
+
+static void expect_bytes(const wchar_t *name, const char *bytes, size_t size)
+{
+	FILE *f;
+	assert(!_wfopen_s(&f,name,L"rb"));
+	for (size_t i = 0; i < size; ++i) {
+		int got = fgetc(f);
+		if (got != (BYTE)bytes[i]) {
+			fprintf(stderr,"Byte %zu: expected %02x, got %d\n",i,(unsigned)(BYTE)bytes[i],got);
+			assert(FALSE);
+		}
+	}
+	assert(fgetc(f) == EOF && feof(f) && !ferror(f));
+	assert(!fclose(f));
+}
+
+static void save_matrix(void)
+{
+	static const struct {
+		const char *prefix, *body, *insert;
+		const wchar_t *text;
+		BOOL legacy;
+	} encodings[] = {
+		{"","","X",L"X",FALSE},
+		{"\xef\xbb\xbf","","X",L"X",FALSE},
+		{"","caf\xc3\xa9 e\xcc\x81 \xf0\x9f\x98\x80","\xe6\xb0\xb4",L"\u6c34",FALSE},
+		{"\xef\xbb\xbf","\xe6\xb0\xb4\xef\xbb\xbf","\xf0\x9f\x98\x80",L"\U0001f600",FALSE},
+		{"","\x93\x80\x94 \xa9 \x96 caf\xe9","\x99",L"\u2122",TRUE}
+	};
+	static const char *endings[] = {
+		"", "  \t", "\n", "\r\n", "\n\n", "\r\n\r\n", "\nB\nC", "\r\nB\r\nC",
+		"\nB\r\nC\n", "\r\nB\nC\r\n", "\n\r\n\nZ", "\r\n\n\r\nZ"
+	};
+	wchar_t name[MAX_PATH], copy[MAX_PATH];
+	assert(GetTempFileNameW(L"build",L"enc",0,name));
+	assert(GetTempFileNameW(L"build",L"cpy",0,copy));
+	for (int i = 0; i < (int)_countof(encodings); ++i) {
+		for (int j = 0; j < (int)_countof(endings); ++j) {
+			char original[128], edited[128];
+			const char *prefix = encodings[i].prefix, *body = encodings[i].body;
+			int n = sprintf_s(original,sizeof(original),"%s%s%s",prefix,body,endings[j]);
+			int m = sprintf_s(edited,sizeof(edited),"%s%s%s%s",prefix,encodings[i].insert,body,endings[j]);
+			assert(n >= 0 && m > n);
+			write_fixture(name,original,n);
+			Document d = {0};
+			assert(!load_file(&d,name));
+			assert(d.bom == (*prefix != 0) && d.cp1252 == encodings[i].legacy);
+			assert(d.crlf == (endings[j][0] != '\n'));
+			assert(!save_file(&d,name));
+			expect_bytes(name,original,n);
+			assert(!load_file(&d,name));
+			const wchar_t *insert = encodings[i].text;
+			assert(replace_range(&d,0,0,insert,(int)wcslen(insert)));
+			assert(!save_file(&d,name) && d.saved == d.revision);
+			expect_bytes(name,edited,m);
+			history(&d,FALSE);
+			assert(!save_file(&d,name));
+			expect_bytes(name,original,n);
+			history(&d,TRUE);
+			assert(DeleteFileW(copy));
+			assert(!save_file(&d,copy));
+			expect_bytes(copy,edited,m);
+			expect_bytes(name,original,n);
+			assert(!load_file(&d,copy) && !save_file(&d,copy));
+			expect_bytes(copy,edited,m);
+			destroy_document(&d);
+		}
+	}
+	assert(DeleteFileW(name) && DeleteFileW(copy));
+	printf("%zu encoding and line ending combinations passed byte-for-byte\n",
+		_countof(encodings)*_countof(endings));
+}
+
+static void save_boundaries(void)
+{
+	wchar_t name[MAX_PATH];
+	assert(GetTempFileNameW(L"build",L"raw",0,name));
+	Document d = {0};
+	char bytes[8192];
+	// Split a CRLF or a multibyte character across the 4 KiB prefix read.
+	const char *seams[] = {"\r\n", "\xc3\xa9", "\xe6\xb0\xb4", "\xf0\x9f\x98\x80"};
+	for (int i = 0; i < (int)_countof(seams); ++i) {
+		memset(bytes,'A',sizeof(bytes));
+		memcpy(bytes+4095,seams[i],strlen(seams[i]));
+		memcpy(bytes+8000,"\n\r\n",3);
+		write_fixture(name,bytes,sizeof(bytes));
+		assert(!load_file(&d,name) && !d.cp1252 && !d.bom);
+		assert(replace_range(&d,d.length-1,d.length,L"Z",1));
+		assert(!save_file(&d,name));
+		bytes[sizeof(bytes)-1] = 'Z';
+		expect_bytes(name,bytes,sizeof(bytes));
+	}
+	// A lone surrogate must never be silently encoded as a replacement character.
+	const wchar_t bad[] = {0xd800};
+	assert(replace_range(&d,0,1,bad,1));
+	assert(save_file(&d,name) == ERROR_NO_UNICODE_TRANSLATION && d.saved != d.revision);
+	expect_bytes(name,bytes,sizeof(bytes));
+	history(&d,FALSE);
+	static const struct { const char *bytes; size_t size; } invalid[] = {
+		{"one\rtwo",7}, {"end\r",4}, {"\r\r\n",3}, {"a\0b",3},
+		{"\xff\xfe" "A\0",4}, {"\xfe\xff\0A",4},
+		{"\xef\xbb\xbf\xc0\xaf",5}, {"\xef\xbb\xbf\xf0\x9f",5},
+		{"\xef\xbb\xbf\xed\xa0\x80",6}, {"\xef\xbb\xbf\xff",4}
+	};
+	for (int i = 0; i < (int)_countof(invalid); ++i) {
+		write_fixture(name,invalid[i].bytes,invalid[i].size);
+		wchar_t *previous = d.text;
+		assert(load_file(&d,name) && d.text == previous && d.text[0] == 'A');
+		expect_bytes(name,invalid[i].bytes,invalid[i].size);
+	}
+	destroy_document(&d);
+	assert(DeleteFileW(name));
+	puts("Read boundaries, malformed input and failed UTF-8 conversion passed");
+}
+
 static void file_io(void)
 {
 	wchar_t name[MAX_PATH];
@@ -97,6 +221,8 @@ static void file_io(void)
 	assert(replace_range(&d, 0, 0, L"x", 1));
 	assert(save_file(&d, name) && d.saved != d.revision);
 	CloseHandle(lock);
+	const char locked[] = "\xef\xbb\xbf" "Espa\xc3\xb1" "a\n\xe6\xb0\xb4\r\n\xf0\x9f\x98\x80";
+	expect_bytes(name,locked,sizeof(locked)-1);
 	assert(!load_file(&d, name) && !wcscmp(sample, d.text));
 	FILE *f;
 	assert(!_wfopen_s(&f, name, L"wb"));
@@ -118,11 +244,7 @@ static void file_io(void)
 	assert(!save_file(&d,name));
 	assert(replace_range(&d,0,0,L"\u6c34",1));
 	assert(save_file(&d,name) == ERROR_NO_UNICODE_TRANSLATION && d.saved != d.revision);
-	char check[sizeof(legacy)];
-	assert(!_wfopen_s(&f,name,L"rb"));
-	assert(fread(check,1,sizeof(check),f) == sizeof(legacy)-1);
-	assert(!memcmp(check,legacy,sizeof(legacy)-1));
-	fclose(f);
+	expect_bytes(name,legacy,sizeof(legacy)-1);
 	assert(DeleteFileW(name));
 	destroy_document(&d);
 	puts("File I/O passed");
@@ -2246,6 +2368,68 @@ static void settings_commands(void)
 	puts("Global and local settings commands passed");
 }
 
+static void save_shortcut_tests(void)
+{
+	wchar_t name[MAX_PATH];
+	assert(GetTempFileNameW(L"build",L"eol",0,name));
+	const wchar_t clip[] = L"x\ny\r\nz";
+	assert(!test_clipboard);
+	test_clipboard = GlobalAlloc(GMEM_MOVEABLE,sizeof(clip));
+	assert(test_clipboard);
+	memcpy(GlobalLock(test_clipboard),clip,sizeof(clip));
+	GlobalUnlock(test_clipboard);
+	static const struct { const char *before, *after; } cases[] = {
+		{"A\nB\r\nC","A\nx\ny\nz\nB\r\nC"},
+		{"\xef\xbb\xbf" "A\r\nB\nC","\xef\xbb\xbf" "A\r\nx\r\ny\r\nz\r\nB\nC"},
+		{"A\n\x80\r\n\xe9\n","A\nx\ny\nz\n\x80\r\n\xe9\n"},
+		{"A","A\r\nx\r\ny\r\nz"}
+	};
+	for (int i = 0; i < (int)_countof(cases); ++i) {
+		const char *before = cases[i].before, *after = cases[i].after;
+		write_fixture(name,before,strlen(before));
+		change_document(open_existing,name);
+		press_ctrl('S',FALSE);
+		expect_bytes(name,before,strlen(before));
+		press_key(VK_END,FALSE,FALSE);
+		press_key(VK_RETURN,FALSE,FALSE);
+		press_ctrl('V',FALSE);
+		press_ctrl('S',FALSE);
+		assert(doc.saved == doc.revision);
+		expect_bytes(name,after,strlen(after));
+		press_ctrl('Z',FALSE);
+		press_ctrl('Z',FALSE);
+		press_ctrl('S',FALSE);
+		expect_bytes(name,before,strlen(before));
+		press_ctrl('W',FALSE);
+	}
+	test_clipboard = GlobalFree(test_clipboard);
+
+	const char legacy[] = "\x93\x80\x94\r\ncaf\xe9\n";
+	const char utf8[] = "\xe6\xb0\xb4\xe2\x80\x9c\xe2\x82\xac\xe2\x80\x9d\r\ncaf\xc3\xa9\n";
+	write_fixture(name,legacy,sizeof(legacy)-1);
+	change_document(open_existing,name);
+	SendMessageW(window,WM_CHAR,L'\u6c34',0);
+	expected_detail = L"Save as UTF-8 instead?";
+	message_reply = IDNO;
+	press_ctrl('S',FALSE);
+	assert(!expected_detail && doc.cp1252 && doc.saved != doc.revision);
+	expect_bytes(name,legacy,sizeof(legacy)-1);
+	expected_detail = L"Save as UTF-8 instead?";
+	message_reply = IDYES;
+	press_ctrl('S',FALSE);
+	assert(!expected_detail && !doc.cp1252 && doc.saved == doc.revision);
+	expect_bytes(name,utf8,sizeof(utf8)-1);
+	message_reply = IDOK;
+	press_ctrl('W',FALSE);
+	change_document(open_existing,name);
+	assert(!doc.cp1252 && !doc.bom && doc.crlf && doc.text[0] == L'\u6c34');
+	press_ctrl('S',FALSE);
+	expect_bytes(name,utf8,sizeof(utf8)-1);
+	press_ctrl('W',FALSE);
+	assert(DeleteFileW(name));
+	puts("Ctrl+S, Enter, paste, undo and explicit Windows-1252 conversion passed");
+}
+
 static void external_edits(void)
 {
 	wchar_t name[MAX_PATH];
@@ -2265,11 +2449,13 @@ static void external_edits(void)
 	assert(!save_file(&other, name));
 	FileVersion saved;
 	assert(save_version(&doc,name,&disk_version,&saved) == ERROR_REVISION_MISMATCH);
+	expect_bytes(name,"a\nseven",7);
 	SendMessageW(window, WM_TIMER, 2, 0);
 	assert(!wcscmp(doc.text,L"a\nXree") && doc.saved != doc.revision);
 	expected_message = conflict_message;
 	message_reply = IDCANCEL;
 	assert(!save_document(FALSE) && !expected_message && doc.saved != doc.revision);
+	expect_bytes(name,"a\nseven",7);
 	assert(!load_file(&other, name) && !wcscmp(other.text,L"a\nseven"));
 	expected_message = conflict_message;
 	message_reply = IDYES;
@@ -2770,6 +2956,7 @@ static void rendering(void)
 	settings_commands();
 	while (tab_count > 1) command(cmd_close);
 	command(cmd_close);
+	save_shortcut_tests();
 	external_edits();
 	control_characters();
 	python_tests();
@@ -2784,6 +2971,8 @@ int main(void)
 	setvbuf(stdout, NULL, _IONBF, 0);
 	editing();
 	file_io();
+	save_matrix();
+	save_boundaries();
 	rendering();
 	return 0;
 }
