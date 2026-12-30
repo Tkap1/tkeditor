@@ -1450,6 +1450,105 @@ static void symbol_tests(void)
 	puts("Symbol rules, live filtering, scope persistence and navigation passed");
 }
 
+static void blacklist_tests(void)
+{
+	assert(GetTempFileNameW(root,L"opt",0,finder.file));
+	BOOL initial_regex = regex_mode;
+	wchar_t old[2][MAX_PATH];
+	for (int i = 0; i < 2; ++i) {
+		wcscpy_s(old[i],MAX_PATH,settings[i].file);
+		assert(GetTempFileNameW(root,L"blk",0,settings[i].file));
+	}
+	const wchar_t *names[] = {L"foo.cpp",L"sub dir\\foo.cpp",L"bar.c",
+		L"sub dir\\deep\\inside.c",L"sub dir\\foo.cpp.bak",L"deep",L"bar.cpp"};
+	const char source[] = "struct Needle;";
+	for (int i = 0; i < (int)_countof(names); ++i)
+		write_fixture(names[i],source,sizeof(source)-1);
+	write_rules(0,L"add_symbol: \"struct \\w+\";\nadd_blacklist_file: \"FOO\\.cpp\";\nadd_blacklist_folder: \"Deep\";");
+	write_rules(1,L"add_blacklist_file: \"bar\\.c\";\nadd_blacklist_folder: \"unused\";");
+	assert(!settings[0].error_line && !settings[1].error_line);
+	change_document(open_existing,names[0]);
+	edit(L" ",1,0);
+	press_ctrl('F',TRUE);
+	type_query(L"Needle");
+	wait_for_search();
+	assert(results == 3 && !scan.error && scan.current == -1);
+	for (int i = 0; i < (int)_countof(names); ++i)
+		assert((file_number(&scan.index,names[i]) >= 0) == (i >= 4));
+	write_rules(1,L"add_blacklist_folder: \"sub dir\";\nadd_blacklist_file: \"bar\\.c\";");
+	wait_for_search();
+	assert(results == 2 && file_number(&scan.index,names[4]) < 0);
+	write_rules(1,L"add_blacklist_file: \"\";");
+	wait_for_search();
+	assert(settings[1].error_line == 1 && results == 2);
+	write_rules(1,L"add_blacklist_file: \"bar\\.c\";");
+	wait_for_search();
+	assert(!settings[1].error_line && results == 3);
+	press_key(VK_F2,FALSE,FALSE);
+	wait_for_search();
+	assert(regex_mode != initial_regex && results == 3);
+	press_key(VK_F2,FALSE,FALSE);
+	wait_for_search();
+	const wchar_t *batch[] = {L"make.bat",L"sub dir\\MAKE.BAT",L"make.bat.bak",L"makeXbat",L"barXc"};
+	for (int i = 0; i < (int)_countof(batch); ++i)
+		write_fixture(batch[i],source,sizeof(source)-1);
+	// Even a lone unescaped dot in an otherwise plain filename is a wildcard.
+	write_rules(1,L"add_blacklist_file: \"bar.c\";");
+	wait_for_search();
+	assert(file_number(&scan.index,L"bar.c") < 0 && file_number(&scan.index,L"barXc") < 0);
+	write_rules(1,L"add_blacklist_file: \".*\\.bat\";\nadd_blacklist_file: \"bar\\.c\";");
+	wait_for_search();
+	assert(!settings[1].error_line && results == 6);
+	for (int i = 0; i < (int)_countof(batch); ++i)
+		assert((file_number(&scan.index,batch[i]) >= 0) == (i >= 2));
+	write_rules(1,L"add_blacklist_file: \"[\";");
+	wait_for_search();
+	assert(settings[1].error_line == 1 && results == 6 && file_number(&scan.index,batch[0]) < 0);
+	write_rules(1,L"add_blacklist_file: \".*\\.(bat|bak)\";\nadd_blacklist_file: \"bar\\.c\";");
+	wait_for_search();
+	assert(!settings[1].error_line && results == 4);
+	close_palette();
+	press_ctrl('O',TRUE);
+	type_query(L"Needle");
+	wait_for_search();
+	assert(scan.local && results == 1);
+	press_key(VK_F2,FALSE,FALSE);
+	wait_for_search();
+	assert(!scan.local && results == 4 && file_number(&scan.index,batch[1]) < 0);
+	for (int i = 0; i < (int)_countof(batch); ++i) assert(DeleteFileW(batch[i]));
+	write_rules(1,L"add_blacklist_file: \"bar\\.c\";");
+	wait_for_search();
+	assert(!scan.local && results == 3 && scan.current == -1);
+	write_rules(1,L"# Remove local exclusions");
+	wait_for_search();
+	assert(results == 4);
+	write_rules(0,L"add_symbol: \"struct \\w+\";");
+	wait_for_search();
+	assert(results == 7 && scan.current >= 0);
+	write_rules(1,L"add_blacklist_folder: \"sub dir\";\nadd_blacklist_file: \"foo\\.cpp\";");
+	wait_for_search();
+	assert(results == 3);
+	press_key(VK_F2,FALSE,FALSE);
+	wait_for_search();
+	assert(scan.local && results == 1);
+	close_palette();
+	press_palette(FALSE);
+	assert(file_number(&files,names[0]) >= 0 && file_number(&files,names[3]) >= 0);
+	close_palette();
+	command(cmd_undo);
+	command(cmd_close);
+	finish_search();
+	for (int i = 0; i < (int)_countof(names); ++i) assert(DeleteFileW(names[i]));
+	assert(DeleteFileW(finder.file));
+	finder.file[0] = 0;
+	for (int i = 0; i < 2; ++i) {
+		assert(DeleteFileW(settings[i].file));
+		check_settings();
+		wcscpy_s(settings[i].file,MAX_PATH,old[i]);
+	}
+	puts("Global search and symbol blacklists, local scope and hot reload passed");
+}
+
 static void header_source_tests(void)
 {
 	const wchar_t *names[] = {L"sub dir\\deep\\test.part.c",L"sub dir\\deep\\test.part.h",
@@ -1950,6 +2049,7 @@ static void navigation(void)
 	global_search_tests();
 	symbol_tests();
 	command(cmd_close);
+	blacklist_tests();
 	Document sample;
 	assert(init_document(&sample, L"nested", 6));
 	assert(!save_file(&sample, L"sub dir\\deep\\café.txt"));

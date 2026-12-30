@@ -10,6 +10,7 @@
 *.dylib
 *.dll
 *.exe
+!tkeditor.exe
 *.out
 *.app/
 *.elf

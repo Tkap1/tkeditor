@@ -1,5 +1,6 @@
 #pragma once
 #include "files.h"
+#include "index.h"
 #include <icu.h>
 #include <float.h>
 #pragma comment(lib, "icu.lib")
@@ -44,6 +45,7 @@ typedef struct {
 	TextColor string, comment;
 	URegularExpression **symbols;
 	int symbol_count;
+	Blacklist blacklist;
 	Snippet *snippets;
 	int snippet_count;
 } Settings;
@@ -86,6 +88,7 @@ static void free_rules(Settings *s)
 	free(s->symbols);
 	s->symbols = NULL;
 	s->symbol_count = 0;
+	free_blacklist(&s->blacklist);
 	s->indentation_display_size = 0;
 	s->scroll_offset = s->cursor_smoothness = s->scroll_smoothness = (NumberSetting){0};
 }
@@ -174,12 +177,34 @@ static BOOL parse_setting(Settings *s, wchar_t *p)
 	p = spaces(p);
 	if (*p++ != ':') return FALSE;
 	*end_key = 0;
+	p = spaces(p);
+	BOOL folder = !wcscmp(key,L"add_blacklist_folder");
+	if (folder || !wcscmp(key,L"add_blacklist_file")) {
+		if (*p++ != '"') return FALSE;
+		wchar_t *end = wcschr(p,'"');
+		if (!end || end == p) return FALSE;
+		*end = 0;
+		end = spaces(end+1);
+		if (*end++ != ';' || *spaces(end)) return FALSE;
+		if (folder && (wcslen(p) >= MAX_PATH || wcspbrk(p,L"\\/"))) return FALSE;
+		Blacklist *list = &s->blacklist;
+		BlacklistEntry *items = realloc(list->items,(list->count+1)*sizeof(*items));
+		if (!items) return FALSE;
+		list->items = items;
+		BlacklistEntry *item = items+list->count;
+		*item = (BlacklistEntry){.folder=folder};
+		if (!folder) {
+			item->regex = compile_regex(p,-1,UREGEX_CASE_INSENSITIVE);
+			if (!item->regex) return FALSE;
+		} else wcscpy_s(item->name,MAX_PATH,p);
+		++list->count;
+		return TRUE;
+	}
 	NumberSetting *number = NULL;
 	if (!wcscmp(key,L"scroll_offset")) number = &s->scroll_offset;
 	else if (!wcscmp(key,L"cursor_smoothness")) number = &s->cursor_smoothness;
 	else if (!wcscmp(key,L"scroll_smoothness")) number = &s->scroll_smoothness;
 	else if (wcscmp(key,L"indentation_display_size")) return FALSE;
-	p = spaces(p);
 	if (number) {
 		wchar_t *end;
 		double value = wcstod(p, &end);
@@ -309,6 +334,7 @@ static BOOL reload_settings(Settings *s)
 		s->comment = next.comment;
 		s->symbols = next.symbols;
 		s->symbol_count = next.symbol_count;
+		s->blacklist = next.blacklist;
 		s->count = next.count;
 		s->indentation_display_size = next.indentation_display_size;
 		s->scroll_offset = next.scroll_offset;

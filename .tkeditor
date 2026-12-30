@@ -31,3 +31,11 @@ add_symbol: "^data_enum\([_\w]+";
 add_symbol: "func [_\w]+.*";
 add_symbol: "// vvv+.*?vvv+";
 add_symbol: "// \^\^\^+.*?\^\^\^+";
+
+add_blacklist_folder: ".git";
+add_blacklist_folder: ".vs";
+add_blacklist_folder: "build";
+add_blacklist_folder: ".mypy_cache";
+add_blacklist_folder: "external";
+
+add_blacklist_file: "\.tags";

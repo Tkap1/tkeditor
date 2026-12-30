@@ -29,7 +29,7 @@ enum { pad = 10, caret_width = 4, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_c
 static BOOL report(DWORD error);
 static void command(int id);
 static void refresh_snippets(void);
-static void refresh_symbols(void);
+static void refresh_search(void);
 enum DocumentMode { new_buffer, open_existing };
 static void change_document(enum DocumentMode mode, const wchar_t *file);
 static void activate_tab(int index);
@@ -114,7 +114,7 @@ static void check_settings(void)
 		int col = column_of(&doc, doc.cursor);
 		left = max(0, col-visible_columns()+1);
 	}
-	refresh_symbols();
+	refresh_search();
 	title();
 	redraw();
 }

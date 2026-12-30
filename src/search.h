@@ -35,6 +35,7 @@ typedef struct {
 // cancellation flag changes from the UI thread during a scan.
 static struct {
 	FileIndex index;
+	Blacklist blacklist;
 	SearchHit *hits;
 	int count, skipped, current, width, restored;
 	wchar_t pattern[MAX_PATH], directory[MAX_PATH], open_path[MAX_PATH];
@@ -535,7 +536,7 @@ static void run_search(void)
 		if (!scan.rules[0]) { scan.error = L"Invalid regular expression"; return; }
 		scan.rule_count = 1;
 	}
-	if (build_index(&scan.index,scan.directory,&scan.cancel) || !prepare_cache()) {
+	if (build_index(&scan.index,scan.directory,&scan.blacklist,&scan.cancel) || !prepare_cache()) {
 		scan.error = L"Cannot index the launch directory";
 		return;
 	}
@@ -600,6 +601,7 @@ static void clear_search(void)
 	free_patterns(scan.rules,scan.rule_count);
 	free_names(scan.names,scan.count);
 	free_index(&scan.index);
+	free_blacklist(&scan.blacklist);
 	for (int i = 0; i < scan.edit_count; ++i) destroy_document(&scan.edits[i].buffer);
 	free(scan.edits);
 	destroy_document(&scan.buffer);
@@ -657,6 +659,27 @@ static BOOL copy_search_buffers(void)
 	BOOL code = scan.definition || scan.hint_lookup;
 	if ((*path || scan.local || code) && !init_document(&scan.buffer,doc.text,doc.length)) return FALSE;
 	if (scan.local) return TRUE;
+	// Hot reload can replace either settings layer while the worker is running.
+	if (!code) {
+		Blacklist *list = &scan.blacklist;
+		int total = settings[0].blacklist.count + settings[1].blacklist.count;
+		if (total) {
+			list->items = malloc(total*sizeof(*list->items));
+			if (!list->items) return FALSE;
+			for (int i = 0; i < 2; ++i) {
+				Blacklist layer = settings[i].blacklist;
+				for (int j = 0; j < layer.count; ++j) {
+					BlacklistEntry item = layer.items[j];
+					if (item.regex) {
+						UErrorCode status = U_ZERO_ERROR;
+						item.regex = uregex_clone(item.regex,&status);
+						if (U_FAILURE(status)) return FALSE;
+					}
+					list->items[list->count++] = item;
+				}
+			}
+		}
+	}
 	for (int i = 0; i < tab_count; ++i) {
 		if (i == active_tab || !*tabs[i].name || (!tab_dirty(i) && !(code && !*root))) continue;
 		if (!scan.edits) {

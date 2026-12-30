@@ -11,7 +11,7 @@ Use Windows 10 or 11 with the system ICU library (`icu.dll`), Visual Studio 2022
 .\tkeditor.exe
 ```
 
-The script uses the current Visual Studio developer environment or locates one with `vswhere`. It compiles the shaders into headers and builds one C translation unit in `build\`. The Windows SDK resource compiler (`rc.exe`) embeds `tkeditor.ico` through `tkeditor.rc`. The icon includes ten sizes from 16 to 256 pixels for the window, taskbar and Explorer. After the build and any requested tests succeed, it copies `tkeditor.exe` to the project root. The executable needs no external icon, shader files or font atlas.
+The `src/` directory contains the editor's C source, headers, tests, shaders, resource script and icon. Run `build.bat` from the project root. The script uses the current Visual Studio developer environment or locates one with `vswhere`. It writes generated shader headers and build outputs to `build/`. The Windows SDK resource compiler embeds `src/tkeditor.ico` and the root `.tkeditor.example` template through `src/tkeditor.rc`. After the build and any requested tests succeed, the script copies `tkeditor.exe` to the project root. The executable needs no external icon, shader files or font atlas.
 
 Run `.\build.bat test` to rebuild and run the tests. They exercise range edits, selection restoration, undo branches, line indexing across 5,000 edits, tabs and surrogate pairs. A hidden Win32 window receives keyboard input. The tests read rendered glyphs back from Direct3D and check resizing. Native dialogs and the system clipboard still require manual testing.
 
@@ -301,6 +301,25 @@ The dialog starts in **Current file** mode, including unsaved edits and untitled
 An empty query lists all symbols in file and line order. Typing fuzzy-filters the matched text only, without rescanning the files. Use the arrow keys to preview a result, **Enter** to jump to the beginning of the symbol, and **Escape** to cancel.
 
 Go to Symbol remembers its query and selection for the current session independently of Global Search. Reopening selects the query text so typing replaces it. The editor restores the symbol by name, file, line and character offset. If it disappeared, the editor walks backward through the previous result order to find the nearest surviving symbol. If none remain, it selects the first result.
+
+### Excluding folders and files from search
+
+Add one rule per name to the global or local `.tkeditor`. Both lists apply together to **Global Search** (Ctrl+Shift+F) and **Go to Symbol** (Ctrl+Shift+O) in **All Files** mode. Saving the settings refreshes an open search.
+
+```text
+add_blacklist_folder: "foo";
+add_blacklist_folder: "bar";
+add_blacklist_file: "foo\.cpp";
+add_blacklist_file: "bar\.c";
+add_blacklist_file: ".*\.bat";
+add_blacklist_file: ".*\.(obj|pdb)";
+```
+
+Rules match the entire name at any depth, ignoring case. Folder names are literal and skip the entire subtree.
+
+Every `add_blacklist_file` value is an ICU regular expression. Escape literal dots with `\.`. For example, `\.tags` matches only `.tags`, while `.tags` also matches `xtags`. Write backslashes directly. For example, `.*\.bat` matches `build.bat` and `MAKE.BAT` while keeping `build.bat.bak`. To match a literal filename containing regex characters, quote it with `\Q` and `\E`, as in `add_blacklist_file: "\Qcopy (1).cpp\E";`. An invalid pattern leaves the last valid settings active.
+
+Excluded files remain available through Open File, Find, current-file Go to Symbol, Go to Definition and function argument hints.
 
 ### Global Search
 

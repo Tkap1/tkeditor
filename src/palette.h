@@ -89,9 +89,10 @@ static const wchar_t *item_name(int index)
 	return palette == file_palette ? files.names+files.entries[index].offset : actions[index].name;
 }
 
-static void refresh_symbols(void)
+static void refresh_search(void)
 {
-	if (palette == symbol_palette) queue_search(FALSE);
+	if (palette == search_palette && results) remember_search();
+	if (search_dialog()) queue_search(FALSE);
 }
 
 static BOOL path_letter(wchar_t a, wchar_t b)
@@ -260,7 +261,7 @@ static void refresh_snippets(void)
 static void show_palette(enum Palette mode)
 {
 	close_palette();
-	if (mode == file_palette && !report(build_index(&files, root, NULL))) return;
+	if (mode == file_palette && !report(build_index(&files, root, NULL, NULL))) return;
 	int count = item_count(mode);
 	if (count) matches = malloc(count*sizeof(Match));
 	const wchar_t *initial = mode == search_palette ? last_query :
@@ -275,7 +276,7 @@ static void show_palette(enum Palette mode)
 	query.cursor = query.length;
 	query_left = 0;
 	if (snippet_picker(mode)) refresh_snippets();
-	else if (mode == symbol_palette) { refresh_symbols(); reset_blink(); }
+	else if (mode == symbol_palette) { refresh_search(); reset_blink(); }
 	else filter_palette(FALSE);
 }
 
@@ -361,7 +362,7 @@ static void toggle_search_mode(void)
 		symbols_all = !symbols_all;
 		if (!*finder.file || !WritePrivateProfileStringW(L"Symbols",L"AllFiles",symbols_all ? L"1" : L"0",finder.file))
 			MessageBoxW(window,L"Could not save symbol scope.",L"tkeditor",MB_ICONWARNING);
-		refresh_symbols();
+		refresh_search();
 		redraw();
 		return;
 	}

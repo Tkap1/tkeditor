@@ -4,8 +4,8 @@
 #include <dxgi1_3.h>
 #include <math.h>
 #include "document.h"
-#include "build/vs.h"
-#include "build/ps.h"
+#include "../build/vs.h"
+#include "../build/ps.h"
 
 typedef struct {
 	float x, y, w, h, u, v;

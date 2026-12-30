@@ -1,7 +1,48 @@
 #pragma once
 #include <windows.h>
+#include <icu.h>
 #include <stdlib.h>
 #include <wchar.h>
+
+typedef struct {
+	BOOL folder;
+	wchar_t name[MAX_PATH];
+	URegularExpression *regex;
+} BlacklistEntry;
+
+typedef struct {
+	BlacklistEntry *items;
+	int count;
+} Blacklist;
+
+static void free_blacklist(Blacklist *list)
+{
+	for (int i = 0; i < list->count; ++i)
+		if (list->items[i].regex) uregex_close(list->items[i].regex);
+	free(list->items);
+	*list = (Blacklist){0};
+}
+
+static BOOL blacklisted(const Blacklist *list, const wchar_t *name, BOOL folder)
+{
+	if (!list) return FALSE;
+	for (int i = 0; i < list->count; ++i) {
+		const BlacklistEntry *item = list->items+i;
+		if (item->folder != folder) continue;
+		if (folder) {
+			if (CompareStringOrdinal(item->name,-1,name,-1,TRUE) == CSTR_EQUAL) return TRUE;
+			continue;
+		}
+		UErrorCode status = U_ZERO_ERROR;
+		uregex_setText(item->regex,name,-1,&status);
+		BOOL match = uregex_matches(item->regex,0,&status);
+		// The directory iterator reuses its filename buffer on the next entry.
+		UErrorCode reset = U_ZERO_ERROR;
+		uregex_setText(item->regex,L"",0,&reset);
+		if (U_SUCCESS(status) && match) return TRUE;
+	}
+	return FALSE;
+}
 
 typedef struct {
 	int offset;
@@ -48,7 +89,8 @@ static BOOL add_path(FileIndex *index, const wchar_t *name, int size, const WIN3
 }
 
 // Each level owns the suffix of one shared path buffer.
-static DWORD scan_directory(FileIndex *index, wchar_t *name, int prefix, int start, volatile LONG *cancel)
+static DWORD scan_directory(FileIndex *index, wchar_t *name, int prefix, int start,
+	const Blacklist *blacklist, volatile LONG *cancel)
 {
 	if (start+2 > MAX_PATH) return ERROR_FILENAME_EXCED_RANGE;
 	name[start] = '*';
@@ -64,14 +106,16 @@ static DWORD scan_directory(FileIndex *index, wchar_t *name, int prefix, int sta
 		if (cancel && *cancel) { error = ERROR_CANCELLED; break; }
 		const wchar_t *leaf = entry.cFileName;
 		if (!wcscmp(leaf,L".") || !wcscmp(leaf,L"..")) continue;
+		BOOL folder = (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+		if (blacklisted(blacklist,leaf,folder)) continue;
 		int length = (int)wcslen(leaf);
 		int end = start+length;
 		if (end >= MAX_PATH) { ++index->skipped; continue; }
 		wmemcpy(name+start, leaf, length+1);
-		if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+		if (folder) {
 			if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
 			name[end] = '\\';
-			error = scan_directory(index, name, prefix, end+1, cancel);
+			error = scan_directory(index, name, prefix, end+1, blacklist, cancel);
 			if (error == ERROR_OUTOFMEMORY || error == ERROR_CANCELLED) break;
 			if (error) ++index->skipped;
 			error = ERROR_SUCCESS;
@@ -117,7 +161,7 @@ static int indexed_path(const FileIndex *index, const wchar_t *directory, const 
 	return file_number(index,path+n);
 }
 
-static DWORD build_index(FileIndex *index, const wchar_t *directory, volatile LONG *cancel)
+static DWORD build_index(FileIndex *index, const wchar_t *directory, const Blacklist *blacklist, volatile LONG *cancel)
 {
 	wchar_t name[MAX_PATH];
 	int prefix = (int)wcslen(directory);
@@ -126,7 +170,7 @@ static DWORD build_index(FileIndex *index, const wchar_t *directory, volatile LO
 	wmemcpy(name, directory, prefix);
 	if (name[prefix-1] != '\\') name[prefix++] = '\\';
 	FileIndex next = {0};
-	DWORD error = scan_directory(&next, name, prefix, prefix, cancel);
+	DWORD error = scan_directory(&next, name, prefix, prefix, blacklist, cancel);
 	if (error) {
 		free_index(&next);
 		return error;
