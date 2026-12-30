@@ -46,6 +46,7 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Copy | Ctrl+C | Copy selected text to the clipboard. |
 | Paste | Ctrl+V | Insert clipboard text at each cursor, replacing selections. |
 | Delete Line | Ctrl+X | Remove current or selected lines without changing the clipboard. |
+| Toggle Line Comment | Ctrl+Slash | Comment or uncomment the current or selected lines at every cursor. |
 | Move Line Up | Alt+Up | Shift current or selected lines up one row. |
 | Move Line Down | Alt+Down | Shift current or selected lines down one row. |
 | Duplicate Line Above | Alt+Shift+Up | Copy current or selected lines above the originals. |
@@ -472,7 +473,11 @@ Enter copies the current line's leading tabs and spaces exactly, including mixed
 
 Press Enter between adjacent braces in `{}` to expand the block. The caret lands on a new line indented one extra tab. The closing brace moves to its own line at the original indentation. Undo and redo treat the expansion as one edit.
 
-Line moves, duplications and deletions include partially selected lines. If the selection ends at column 1, the last line stays untouched. With no selection, these commands use the caret's line. The selection follows the moved block or the new copy, retaining its direction. One undo restores the original lines, carets and selections.
+Line moves, duplications, deletions and comment toggles include partially selected lines. If the selection ends at column 1, the last line stays untouched. With no selection, these commands use the caret's line. The selection follows the moved block or the new copy, retaining its direction. One undo restores the original lines, carets and selections.
+
+Toggle Line Comment uses the same file type rules as syntax highlighting. If every targeted line starts with its comment marker after indentation, the command removes the marker and one optional space. Otherwise it adds `// `, `# ` or `-- ` after each line's indentation, including on blank lines. Each line is edited once, even when several cursors share it.
+
+The default binding is `toggle_line_comment: "Ctrl+Slash";`. Press **Ctrl+/** on a US keyboard or **Ctrl+ç** on a Spanish keyboard. The settings parser accepts `Slash`, `ç` and `Ç` for the same Windows virtual key.
 
 With multiple carets, overlapping line ranges are handled once. Adjacent ranges move together but duplicate separately. When moving, a group at the document boundary stays put while other groups can move. Bookmarks follow moved lines. Function hints stay active until you release Alt.
 

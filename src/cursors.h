@@ -235,9 +235,63 @@ static BOOL duplicate_blocks(const LineMoves *moves)
 // selections survive a move. A negative end includes the last line break.
 typedef struct { int first, last, start, end; } LineSelection;
 
-static void edit_lines(int step, BOOL duplicate)
+static BOOL comment_blocks(const LineMoves *moves, LineSelection *selections, int count)
 {
-	assert(step == -1 || step == 1);
+	const wchar_t *marker = line_comment_marker(doc.comments);
+	int length = (int)wcslen(marker);
+	wchar_t prefix[4];
+	assert(length <= 2);
+	wmemcpy(prefix,marker,length);
+	prefix[length] = ' ';
+	int lines = 0;
+	for (int i = 0; i < moves->count; ++i)
+		lines += moves->blocks[i].last-moves->blocks[i].first+1;
+	Change *changes = malloc(lines*sizeof(*changes));
+	if (!changes) return FALSE;
+	BOOL remove = TRUE;
+	int n = 0;
+	for (int i = 0; i < moves->count; ++i) {
+		LineBlock block = moves->blocks[i];
+		for (int row = block.first; row <= block.last; ++row) {
+			int p = first_nonblank(&doc,row);
+			if (p < 0) p = line_end(&doc,row);
+			if (remove && wcsncmp(doc.text+p,marker,length)) remove = FALSE;
+			changes[n++] = (Change){p,p,prefix,length+1,0};
+		}
+	}
+	assert(n == lines);
+	if (remove) {
+		for (int i = 0; i < lines; ++i) {
+			Change *c = changes+i;
+			c->b += length;
+			if (doc.text[c->b] == ' ') ++c->b;
+			c->length = 0;
+		}
+	}
+	// Both arrays are in document order. Keep endpoints attached to the code
+	// and clamp those inside a removed marker to the indentation boundary.
+	int j = 0;
+	for (int i = 0; i < count; ++i) {
+		LineSelection *s = selections+i;
+		for (int end = 0; end < 2; ++end) {
+			int start = doc.lines[end ? s->last : s->first];
+			int *offset = end ? &s->end : &s->start;
+			while (j < lines && changes[j].a < start) ++j;
+			assert(j < lines);
+			Change c = changes[j];
+			if (*offset >= c.a-start)
+				*offset = max(c.a-start,*offset-(c.b-c.a))+c.length;
+		}
+	}
+	BOOL ok = replace_many(&doc,changes,lines);
+	free(changes);
+	return ok;
+}
+
+static void edit_lines(int id)
+{
+	BOOL duplicate = id == cmd_duplicate_up || id == cmd_duplicate_down;
+	int step = id == cmd_toggle_comment ? 0 : (id == cmd_move_up || id == cmd_duplicate_up ? -1 : 1);
 	int count = max(1,caret_count);
 	Caret single = {doc.anchor,doc.cursor,goal};
 	Caret *list = caret_count ? carets : &single;
@@ -267,7 +321,7 @@ static void edit_lines(int step, BOOL duplicate)
 			int size = last-first+1;
 			shift = added+(step > 0 ? size : 0);
 			added += size;
-		} else {
+		} else if (step) {
 			if (first+step < 0 || last+step >= doc.count) { i = j; continue; }
 			if (step < 0) --first;
 			else ++last;
@@ -280,8 +334,10 @@ static void edit_lines(int step, BOOL duplicate)
 	}
 	if (!moves->count) { free(moves); free(selections); return; }
 	if (caret_count && !(saved = save_carets(count))) goto failed;
-	if (!(duplicate ? duplicate_blocks(moves) : move_blocks(moves))) goto failed;
-	if (duplicate) free(moves);
+	if (!step) {
+		if (!comment_blocks(moves,selections,count)) goto failed;
+	} else if (!(duplicate ? duplicate_blocks(moves) : move_blocks(moves))) goto failed;
+	if (duplicate || !step) free(moves);
 	else {
 		doc.undo->moves = moves;
 		move_bookmarks(doc.bookmarks,moves,FALSE);

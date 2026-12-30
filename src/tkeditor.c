@@ -1337,9 +1337,9 @@ static void command(int id)
 	case cmd_cursor_above: case cmd_cursor_below:
 		if (d == &doc) add_vertical_caret(id == cmd_cursor_above ? -1 : 1);
 		break;
+	case cmd_toggle_comment:
 	case cmd_move_up: case cmd_move_down: case cmd_duplicate_up: case cmd_duplicate_down:
-		if (d == &doc) edit_lines(id == cmd_move_up || id == cmd_duplicate_up ? -1 : 1,
-			id == cmd_duplicate_up || id == cmd_duplicate_down);
+		if (d == &doc) edit_lines(id);
 		break;
 	case cmd_next_match: case cmd_skip_match: select_occurrence(id == cmd_skip_match); break;
 	case cmd_delete_line:
@@ -1443,6 +1443,7 @@ static int bound_command(UINT hotkey)
 	if (palette) {
 		switch (id) {
 		case cmd_delete_line: return cmd_cut;
+		case cmd_toggle_comment: return 0;
 		case cmd_hints: case cmd_back: case cmd_forward: case cmd_prev_tab: case cmd_next_tab:
 		case cmd_bookmark: case cmd_next_bookmark: case cmd_definition: case cmd_switch_header_source:
 		case cmd_next_match: case cmd_skip_match: case cmd_cursor_above: case cmd_cursor_below:

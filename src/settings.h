@@ -593,7 +593,7 @@ static int skip_quoted(const wchar_t *text, int i, int length)
 static BOOL scan_syntax(const wchar_t *text, int length, CommentStyle style, BOOL block, int start,
 	TextColor string, TextColor comment)
 {
-	wchar_t marker = style == slash_comments ? '/' : style == hash_comments ? '#' : '-';
+	const wchar_t *marker = line_comment_marker(style);
 	BOOL blocks = style == slash_comments || style == sql_comments;
 	for (int i = 0; i < length;) {
 		int a = i;
@@ -603,7 +603,7 @@ static BOOL scan_syntax(const wchar_t *text, int length, CommentStyle style, BOO
 			while (i < length && !(text[i] == '*' && text[i+1] == '/')) ++i;
 			block = i >= length;
 			if (!block) i = min(i+2,length);
-		} else if (text[i] == marker && (marker == '#' || text[i+1] == marker)) {
+		} else if (text[i] == marker[0] && (!marker[1] || text[i+1] == marker[1])) {
 			i = length;
 		} else if (text[i] == '"' || text[i] == '\'') {
 			color = string;

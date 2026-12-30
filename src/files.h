@@ -26,6 +26,11 @@ static CommentStyle comment_style(const wchar_t *path)
 	return slash_comments;
 }
 
+static const wchar_t *line_comment_marker(CommentStyle style)
+{
+	return style == slash_comments ? L"//" : style == hash_comments ? L"#" : L"--";
+}
+
 static BOOL same_version(const FileVersion *a, const FileVersion *b)
 {
 	return a->dwVolumeSerialNumber == b->dwVolumeSerialNumber &&

@@ -886,6 +886,64 @@ static void duplicate_lines(void)
 	puts("Duplicate line above and below, shared lines and multi-cursor history passed");
 }
 
+static void line_comment_tests(void)
+{
+	CommentStyle original = doc.comments;
+	assert(parse_hotkey(L"CTRL+Ç") == parse_hotkey(L"Ctrl+ç"));
+	assert(parse_hotkey(L"Ctrl+Slash") == parse_hotkey(L"Ctrl+ç"));
+	assert(bound_command(parse_hotkey(L"Ctrl+ç")) == cmd_toggle_comment);
+	doc.comments = comment_style(L"main.cpp");
+	command(cmd_all);
+	const wchar_t sample[] = L"\t  foo\r\n  // bar\nlast";
+	edit(sample,_countof(sample)-1,0);
+	doc.anchor = doc.lines[2];
+	doc.cursor = 4;
+	press_ctrl(VK_OEM_2,FALSE);
+	assert(!wcscmp(doc.text,L"\t  // foo\r\n  // // bar\nlast"));
+	assert(doc.anchor == doc.lines[2] && doc.cursor == 7);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,sample) && doc.anchor == doc.lines[2] && doc.cursor == 4);
+	command(cmd_redo);
+	assert(doc.anchor == doc.lines[2] && doc.cursor == 7);
+	press_ctrl(VK_OEM_2,FALSE);
+	assert(!wcscmp(doc.text,sample) && doc.cursor == 4);
+
+	doc.comments = comment_style(L"main.py");
+	command(cmd_all);
+	const wchar_t repeated[] = L"ab ab\nskip\n\tab";
+	edit(repeated,_countof(repeated)-1,0);
+	doc.anchor = 0;
+	doc.cursor = 2;
+	press_ctrl('D',FALSE);
+	press_ctrl('D',FALSE);
+	assert(caret_count == 3);
+	press_ctrl(VK_OEM_2,FALSE);
+	assert(!wcscmp(doc.text,L"# ab ab\nskip\n\t# ab"));
+	assert(caret_count == 3 && carets[0].pos == 4 && carets[1].pos == 7 && doc.cursor == doc.length);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,repeated) && caret_count == 3 && carets[0].pos == 2);
+	command(cmd_redo);
+	assert(caret_count == 3 && carets[0].pos == 4);
+	command(cmd_toggle_comment);
+	assert(!wcscmp(doc.text,repeated) && caret_count == 3);
+	single_cursor();
+
+	doc.comments = comment_style(L"data.sql");
+	command(cmd_all);
+	edit(L"--word\n\t",8,0);
+	move_caret(&doc,1,FALSE);
+	command(cmd_toggle_comment);
+	assert(!wcscmp(doc.text,L"word\n\t") && !doc.cursor);
+	move_caret(&doc,doc.length,FALSE);
+	press_palette(TRUE);
+	type_query(L"toggle_line_comment\r");
+	assert(!wcscmp(doc.text,L"word\n\t-- ") && doc.cursor == doc.length);
+	command(cmd_toggle_comment);
+	assert(!wcscmp(doc.text,L"word\n\t") && doc.cursor == doc.length);
+	doc.comments = original;
+	puts("Toggle line comments, mixed indentation, selections and multiple cursors passed");
+}
+
 static void vertical_cursor_tests(void)
 {
 	int width = tab_width;
@@ -3287,6 +3345,7 @@ static void rendering(void)
 	line_move_tests();
 	selected_line_tests();
 	duplicate_lines();
+	line_comment_tests();
 	vertical_cursor_tests();
 	multiple_cursors();
 	snippet_tests();

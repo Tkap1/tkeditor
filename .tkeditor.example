@@ -63,6 +63,7 @@ close_file: "Ctrl+W";
 undo: "Ctrl+Z";
 redo: "Ctrl+Y, Ctrl+Shift+Z";
 delete_line: "Ctrl+X";
+toggle_line_comment: "Ctrl+Slash";
 move_line_up: "Alt+Up";
 move_line_down: "Alt+Down";
 duplicate_line_above: "Alt+Shift+Up";
