@@ -1,5 +1,6 @@
 #pragma once
 #include "files.h"
+#include "commands.h"
 #include "index.h"
 #include <icu.h>
 #include <float.h>
@@ -16,6 +17,7 @@ typedef struct {
 	wchar_t *name, *body;
 	wchar_t *shortcut;
 	UINT hotkey;
+	int hotkey_line;
 	BOOL python, local;
 } Snippet;
 
@@ -35,10 +37,19 @@ static double number_setting(NumberSetting global, NumberSetting local)
 }
 
 typedef struct {
+	int line[2]; // global, local
+	wchar_t message[224];
+} InheritedConflict;
+
+typedef struct {
 	wchar_t file[MAX_PATH];
 	FILETIME modified;
 	DWORD size;
 	BOOL present, dirty;
+	Keymap keys;
+	int *conflicts, conflict_rows;
+	InheritedConflict *inherited;
+	int inherited_count;
 	int error_line, count, indentation_display_size;
 	NumberSetting scroll_offset, cursor_smoothness, scroll_smoothness;
 	ColorRule *rules;
@@ -53,15 +64,21 @@ typedef struct {
 static Settings settings[2]; // executable, then launch directory
 #include "settings_watch.h"
 
+static BOOL has_later_snippet(const Settings *s, int start, const Snippet *item)
+{
+	for (int i = start; i < s->snippet_count; ++i) {
+		const Snippet *next = &s->snippets[i];
+		if (next->python == item->python && !wcscmp(next->name,item->name)) return TRUE;
+	}
+	return FALSE;
+}
+
 // Use the same winning definition for both the picker and its hotkey.
 static BOOL overridden_snippet(int layer, int index)
 {
 	const Snippet *item = &settings[layer].snippets[index];
 	for (int k = layer; k < 2; ++k) {
-		for (int i = k == layer ? index+1 : 0; i < settings[k].snippet_count; ++i) {
-			const Snippet *next = &settings[k].snippets[i];
-			if (next->python == item->python && !wcscmp(next->name,item->name)) return TRUE;
-		}
+		if (has_later_snippet(&settings[k],k == layer ? index+1 : 0,item)) return TRUE;
 	}
 	return FALSE;
 }
@@ -70,8 +87,61 @@ static BOOL shared_settings;
 static UINT *line_colors;
 static int color_capacity;
 
+static const Snippet *python_binding(UINT key)
+{
+	for (int layer = 1; layer >= 0; --layer) {
+		for (int i = settings[layer].snippet_count-1; i >= 0; --i) {
+			const Snippet *item = &settings[layer].snippets[i];
+			if (item->hotkey == key && !overridden_snippet(layer,i)) return item;
+		}
+	}
+	return NULL;
+}
+
+// Replace a command's entire binding in the highest layer that mentions it.
+// Each layer has already been checked for duplicate shortcuts.
+static void refresh_bindings(void)
+{
+	const Keymap *maps[] = {&defaults,&settings[0].keys,&settings[1].keys};
+	const Binding *chosen[cmd_count] = {0};
+	int layer[cmd_count] = {0};
+	memset(bound,0,sizeof(bound));
+	memset(shortcuts,0,sizeof(shortcuts));
+	for (int id = 1; id < cmd_count; ++id) {
+		for (int i = 1; i <= 2; ++i)
+			if (maps[i]->items[id].line) layer[id] = i;
+		const Binding *b = chosen[id] = &maps[layer[id]]->items[id];
+		for (int i = 0; i < 2 && b->key[i]; ++i) {
+			UINT k = b->key[i];
+			BYTE *slot = &bound[HIWORD(k)][LOWORD(k)];
+			int old = *slot;
+			if (!old || layer[id] > layer[old]) *slot = (BYTE)id;
+		}
+	}
+	for (int id = 1; id < cmd_count; ++id) {
+		const Binding *b = chosen[id];
+		for (int i = 0; i < 2 && b->key[i]; ++i) {
+			UINT k = b->key[i];
+			if (bound[HIWORD(k)][LOWORD(k)] != id || python_binding(k)) continue;
+			if (*shortcuts[id]) wcscat_s(shortcuts[id],_countof(shortcuts[id]),L", ");
+			wcscat_s(shortcuts[id],_countof(shortcuts[id]),b->text[i]);
+		}
+	}
+}
+
+static void clear_conflicts(Settings *s)
+{
+	free(s->conflicts);
+	s->conflicts = NULL;
+	s->conflict_rows = 0;
+	free(s->inherited);
+	s->inherited = NULL;
+	s->inherited_count = 0;
+}
+
 static void free_rules(Settings *s)
 {
+	clear_conflicts(s);
 	for (int i = 0; i < s->snippet_count; ++i) {
 		free(s->snippets[i].name);
 		free(s->snippets[i].body);
@@ -90,6 +160,7 @@ static void free_rules(Settings *s)
 	s->symbols = NULL;
 	s->symbol_count = 0;
 	free_blacklist(&s->blacklist);
+	s->keys = (Keymap){0};
 	s->indentation_display_size = 0;
 	s->scroll_offset = s->cursor_smoothness = s->scroll_smoothness = (NumberSetting){0};
 }
@@ -145,7 +216,7 @@ static BOOL parse_color(wchar_t *value, UINT *color)
 	return TRUE;
 }
 
-static BOOL parse_setting(Settings *s, wchar_t *p)
+static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 {
 	if (*p == '"') {
 		URegularExpression *regex = parse_pattern(&p);
@@ -179,6 +250,8 @@ static BOOL parse_setting(Settings *s, wchar_t *p)
 	if (*p++ != ':') return FALSE;
 	*end_key = 0;
 	p = spaces(p);
+	int id = command_id(key);
+	if (id) return bind_keys(&s->keys,id,p,line);
 	BOOL folder = !wcscmp(key,L"add_blacklist_folder");
 	if (folder || !wcscmp(key,L"add_blacklist_file")) {
 		if (*p++ != '"') return FALSE;
@@ -228,30 +301,6 @@ static BOOL parse_setting(Settings *s, wchar_t *p)
 	return TRUE;
 }
 
-static UINT parse_hotkey(const wchar_t *p)
-{
-	UINT mods = 0;
-	while (*p) {
-		UINT mod;
-		if (!_wcsnicmp(p,L"Ctrl+",5)) { mod = MOD_CONTROL; p += 5; }
-		else if (!_wcsnicmp(p,L"Shift+",6)) { mod = MOD_SHIFT; p += 6; }
-		else if (!_wcsnicmp(p,L"Alt+",4)) { mod = MOD_ALT; p += 4; }
-		else break;
-		if (mods & mod) return 0;
-		mods |= mod;
-	}
-	UINT key = *p;
-	if (key >= 'a' && key <= 'z') key -= 'a'-'A';
-	if (key == 'F' && p[1] >= '1' && p[1] <= '9') {
-		wchar_t *end;
-		long n = wcstol(p+1,&end,10);
-		if (*end || n > 24 || (n == 4 && mods == MOD_ALT)) return 0;
-		key = VK_F1+n-1;
-	} else if (!(mods & (MOD_CONTROL|MOD_ALT)) || !key || p[1] ||
-		!((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9'))) return 0;
-	return MAKELONG(key,mods);
-}
-
 static BOOL parse_snippet(Settings *s, Document *source, int *row, wchar_t *name, BOOL python)
 {
 	wchar_t *end = wcschr(name, '"');
@@ -283,6 +332,7 @@ static BOOL parse_snippet(Settings *s, Document *source, int *row, wchar_t *name
 			item->shortcut = _wcsdup(key);
 			if (!item->shortcut) return FALSE;
 			item->hotkey = parse_hotkey(item->shortcut);
+			item->hotkey_line = first+1;
 			if (!item->hotkey) { *row = first; return FALSE; }
 		}
 		*row = i;
@@ -291,8 +341,109 @@ static BOOL parse_snippet(Settings *s, Document *source, int *row, wchar_t *name
 	return FALSE;
 }
 
+static BOOL claim_shortcut(Settings *s, int rows, int owners[8][256], UINT key, int line)
+{
+	int *owner = &owners[HIWORD(key)][LOWORD(key)];
+	if (!*owner) {
+		*owner = line;
+		return TRUE;
+	}
+	if (!rows) return FALSE;
+	if (!s->conflicts) {
+		s->conflicts = calloc(rows,sizeof(int));
+		if (!s->conflicts) return FALSE;
+		s->conflict_rows = rows;
+	}
+	s->conflicts[line-1] = *owner;
+	s->conflicts[*owner-1] = line;
+	return TRUE;
+}
+
+// Validate the completed file so a later reassignment or null can free a key.
+static int binding_conflicts(Settings *s, int rows, int owners[8][256])
+{
+	for (int id = 1; id < cmd_count; ++id) {
+		const Binding *b = &s->keys.items[id];
+		for (int j = 0; j < 2 && b->key[j]; ++j)
+			if (!claim_shortcut(s,rows,owners,b->key[j],b->line)) return -1;
+	}
+	for (int i = 0; i < s->snippet_count; ++i) {
+		const Snippet *item = &s->snippets[i];
+		if (!item->hotkey || has_later_snippet(s,i+1,item)) continue;
+		if (!claim_shortcut(s,rows,owners,item->hotkey,item->hotkey_line)) return -1;
+	}
+	for (int row = 0; row < min(rows,s->conflict_rows); ++row)
+		if (s->conflicts[row]) return row+1;
+	return 0;
+}
+
+// Local definitions replace the entire command or named script, including null
+// bindings. Only the remaining global shortcuts can collide with local ones.
+static BOOL report_inherited(Settings *failed, int global_line, int local_line,
+	const wchar_t *key, const wchar_t *name, BOOL script)
+{
+	if (!failed) return FALSE; // Only testing whether the active local file can stay in use.
+	InheritedConflict *items = realloc(failed->inherited,(failed->inherited_count+1)*sizeof(*items));
+	if (!items) return FALSE;
+	failed->inherited = items;
+	InheritedConflict *c = &items[failed->inherited_count++];
+	c->line[0] = global_line;
+	c->line[1] = local_line;
+	if (script)
+		swprintf_s(c->message,_countof(c->message),
+			L"%.32s is used by python_%.80s (global line %d). Change its hotkey or the binding on local line %d.",
+			key,name,global_line,local_line);
+	else
+		swprintf_s(c->message,_countof(c->message),
+			L"%s is used by %s (global line %d). Add %s: null; to local .tkeditor to free it for line %d.",
+			key,name,global_line,name,local_line);
+	return TRUE;
+}
+
+static int inherited_conflicts(Settings *global, Settings *local, Settings *failed)
+{
+	int lines[8][256] = {0};
+	// Both files have already passed individual validation.
+	if (binding_conflicts(local,0,lines)) return -1;
+	for (int i = 0; i < (int)_countof(actions); ++i) {
+		int id = actions[i].id;
+		if (local->keys.items[id].line) continue;
+		const Binding *b = &global->keys.items[id];
+		for (int j = 0; j < 2 && b->key[j]; ++j) {
+			UINT k = b->key[j];
+			int line = lines[HIWORD(k)][LOWORD(k)];
+			if (line && !report_inherited(failed,b->line,line,b->text[j],actions[i].internal,FALSE)) return -1;
+		}
+	}
+	for (int i = 0; i < global->snippet_count; ++i) {
+		const Snippet *item = &global->snippets[i];
+		if (!item->hotkey || has_later_snippet(global,i+1,item) || has_later_snippet(local,0,item)) continue;
+		int line = lines[HIWORD(item->hotkey)][LOWORD(item->hotkey)];
+		if (line && !report_inherited(failed,item->hotkey_line,line,item->shortcut,item->name,TRUE)) return -1;
+	}
+	if (!failed || !failed->inherited_count) return 0;
+	return failed->inherited[0].line[failed == local];
+}
+
+static int parse_rules(Settings *next, Document *source, BOOL local)
+{
+	int error_line = next->rules ? 0 : -1;
+	for (int row = 0; !error_line && row < source->count; ++row) {
+		source->text[line_end(source, row)] = 0;
+		wchar_t *p = spaces(source->text+source->lines[row]);
+		if (!*p || *p == '#') continue;
+		BOOL python = !wcsncmp(p,L"\"python_",8);
+		if ((python || !wcsncmp(p,L"\"snippet_",9)) && wcsstr(p, L"\"\"\"")) {
+			if (!parse_snippet(next,source,&row,p+(python ? 8 : 9),python)) error_line = row+1;
+			else next->snippets[next->snippet_count-1].local = local;
+		} else if (!parse_setting(next, p,row+1)) error_line = row+1;
+	}
+	int owners[8][256] = {0};
+	return error_line ? error_line : binding_conflicts(next,source->count,owners);
+}
+
 // Keep the previous compiled rules until every line in this file is valid.
-static BOOL reload_settings(Settings *s)
+static BOOL read_settings(Settings *s, Settings *next)
 {
 	WIN32_FILE_ATTRIBUTE_DATA attr;
 	if (!*s->file) return FALSE;
@@ -303,9 +454,7 @@ static BOOL reload_settings(Settings *s)
 			return FALSE;
 		}
 		if (!s->present || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)) return FALSE;
-		free_rules(s);
-		s->present = FALSE;
-		s->error_line = 0;
+		s->present = s->dirty = FALSE;
 		return TRUE;
 	}
 	if (!s->dirty && s->present && !CompareFileTime(&attr.ftLastWriteTime, &s->modified) &&
@@ -318,41 +467,44 @@ static BOOL reload_settings(Settings *s)
 		return FALSE;
 	}
 	s->dirty = FALSE;
-	Settings next = {0};
-	if (!error) next.rules = calloc(source.count, sizeof(ColorRule));
-	s->error_line = next.rules ? 0 : -1;
-	for (int row = 0; !s->error_line && row < source.count; ++row) {
-		source.text[line_end(&source, row)] = 0;
-		wchar_t *p = spaces(source.text+source.lines[row]);
-		if (!*p || *p == '#') continue;
-		BOOL python = !wcsncmp(p,L"\"python_",8);
-		if ((python || !wcsncmp(p,L"\"snippet_",9)) && wcsstr(p, L"\"\"\"")) {
-			if (!parse_snippet(&next,&source,&row,p+(python ? 8 : 9),python)) s->error_line = row+1;
-			else next.snippets[next.snippet_count-1].local = s == &settings[1];
-		} else if (!parse_setting(&next, p)) s->error_line = row+1;
-	}
+	if (!error) next->rules = calloc(source.count, sizeof(ColorRule));
+	next->error_line = parse_rules(next,&source,s == &settings[1]);
 	destroy_document(&source);
 	s->modified = attr.ftLastWriteTime;
 	s->size = attr.nFileSizeLow;
 	s->present = TRUE;
-	if (s->error_line) free_rules(&next);
-	else {
-		free_rules(s);
-		s->rules = next.rules;
-		s->string = next.string;
-		s->comment = next.comment;
-		s->symbols = next.symbols;
-		s->symbol_count = next.symbol_count;
-		s->blacklist = next.blacklist;
-		s->count = next.count;
-		s->indentation_display_size = next.indentation_display_size;
-		s->scroll_offset = next.scroll_offset;
-		s->cursor_smoothness = next.cursor_smoothness;
-		s->scroll_smoothness = next.scroll_smoothness;
-		s->snippets = next.snippets;
-		s->snippet_count = next.snippet_count;
-	}
 	return TRUE;
+}
+
+static void apply_settings(Settings *s, Settings *next)
+{
+	s->error_line = next->error_line;
+	if (s->error_line) {
+		clear_conflicts(s);
+		s->conflicts = next->conflicts;
+		s->conflict_rows = next->conflict_rows;
+		s->inherited = next->inherited;
+		s->inherited_count = next->inherited_count;
+		next->conflicts = NULL;
+		next->inherited = NULL;
+		free_rules(next);
+		return;
+	}
+	free_rules(s);
+	s->keys = next->keys;
+	s->rules = next->rules;
+	s->string = next->string;
+	s->comment = next->comment;
+	s->symbols = next->symbols;
+	s->symbol_count = next->symbol_count;
+	s->blacklist = next->blacklist;
+	s->count = next->count;
+	s->indentation_display_size = next->indentation_display_size;
+	s->scroll_offset = next->scroll_offset;
+	s->cursor_smoothness = next->cursor_smoothness;
+	s->scroll_smoothness = next->scroll_smoothness;
+	s->snippets = next->snippets;
+	s->snippet_count = next->snippet_count;
 }
 
 static void init_settings(const wchar_t *directory)
@@ -374,6 +526,39 @@ static void init_settings(const wchar_t *directory)
 	}
 }
 
+static DWORD settings_template(const void **bytes, DWORD *size)
+{
+	HRSRC resource = FindResourceW(NULL,MAKEINTRESOURCEW(2),RT_RCDATA);
+	if (!resource) return GetLastError();
+	HGLOBAL data = LoadResource(NULL,resource);
+	if (!data) return GetLastError();
+	*bytes = LockResource(data);
+	*size = SizeofResource(NULL,resource);
+	if (!*bytes || !*size) return ERROR_RESOURCE_DATA_NOT_FOUND;
+	return ERROR_SUCCESS;
+}
+
+static BOOL load_default_keys(void)
+{
+	const void *bytes;
+	DWORD size;
+	if (settings_template(&bytes,&size)) return FALSE;
+	wchar_t *text = malloc(size*sizeof(*text));
+	if (!text) return FALSE;
+	int n = MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes,size,text,size);
+	Document source = {0};
+	BOOL loaded = n && init_document(&source,text,n);
+	free(text);
+	if (!loaded) return FALSE;
+	Settings example = {0};
+	example.rules = calloc(source.count,sizeof(ColorRule));
+	int error = parse_rules(&example,&source,FALSE);
+	destroy_document(&source);
+	if (!error) defaults = example.keys;
+	free_rules(&example);
+	return !error;
+}
+
 static DWORD ensure_global_settings(void)
 {
 	const wchar_t *file = settings[0].file;
@@ -382,13 +567,10 @@ static DWORD ensure_global_settings(void)
 	DWORD error = GetLastError();
 	if (error != ERROR_FILE_NOT_FOUND) return error;
 
-	HRSRC resource = FindResourceW(NULL,MAKEINTRESOURCEW(2),RT_RCDATA);
-	if (!resource) return GetLastError();
-	HGLOBAL data = LoadResource(NULL,resource);
-	if (!data) return GetLastError();
-	const void *bytes = LockResource(data);
-	DWORD size = SizeofResource(NULL,resource);
-	if (!bytes || !size) return ERROR_RESOURCE_DATA_NOT_FOUND;
+	const void *bytes;
+	DWORD size;
+	error = settings_template(&bytes,&size);
+	if (error) return error;
 	// No expected version means another launch can win the race safely.
 	FileVersion saved;
 	error = write_version(file,bytes,size,NULL,&saved);

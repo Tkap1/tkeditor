@@ -18,13 +18,7 @@ static int top, left, rows, client_width, goal = -1;
 static double scroll_offset, cursor_smoothness, scroll_smoothness;
 static int first_slot, last_slot;
 static BOOL blink, needs_redraw, animating, frame_ready, resizing;
-enum { pad = 10, caret_width = 4, cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
-	cmd_undo, cmd_redo, cmd_cut, cmd_copy, cmd_paste, cmd_all, cmd_exit, cmd_line, cmd_snippet,
-	cmd_delete_line, cmd_search, cmd_line_cursors, cmd_next_match, cmd_skip_match,
-	cmd_find, cmd_find_next, cmd_find_previous, cmd_global_settings, cmd_local_settings, cmd_symbols, cmd_python,
-	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark, cmd_definition,
-	cmd_duplicate_up, cmd_duplicate_down, cmd_move_up, cmd_move_down, cmd_cursor_above, cmd_cursor_below,
-	cmd_back, cmd_forward, cmd_font_larger, cmd_font_smaller };
+enum { pad = 10, caret_width = 4 };
 
 static BOOL report(DWORD error);
 static void command(int id);
@@ -39,21 +33,29 @@ static void redraw(void)
 	needs_redraw = TRUE;
 }
 
+static void settings_warning(int i, wchar_t *warning, size_t capacity)
+{
+	const Settings *s = &settings[i];
+	int line = s->error_line;
+	const wchar_t *scope = i ? L"local" : L"global";
+	if (s->inherited_count) swprintf_s(warning,capacity,L"%s .tkeditor line %d. %s",
+		scope,line,s->inherited[0].message);
+	else if (s->conflicts) swprintf_s(warning,capacity,L"%s .tkeditor shortcut conflict on lines %d and %d",
+		scope,line,s->conflicts[line-1]);
+	else if (line > 0) swprintf_s(warning,capacity,L"%s .tkeditor error on line %d",scope,line);
+	else swprintf_s(warning,capacity,L"Cannot read %s .tkeditor",scope);
+}
+
 static void title(void)
 {
-	wchar_t caption[MAX_PATH+96], warning[64] = {0}, size[16] = {0};
+	wchar_t caption[MAX_PATH+320], warning[272] = {0}, size[16] = {0};
 	if (gpu.font_size != default_font_size)
 		swprintf_s(size,_countof(size),L" [%d pt]",gpu.font_size);
-	for (int i = 0; i < 2; ++i) {
-		int line = settings[i].error_line;
-		if (!line) continue;
-		const wchar_t *scope = i ? L"local" : L"global";
-		if (line > 0) swprintf_s(warning, _countof(warning), L" [%s .tkeditor error on line %d]", scope, line);
-		else swprintf_s(warning, _countof(warning), L" [Cannot read %s .tkeditor]", scope);
-		break;
-	}
-	swprintf_s(caption, _countof(caption), L"%s%s \u2014 tkeditor%s%s",
-		doc.saved == doc.revision ? L"" : L"*", *path ? path : L"Untitled", size, warning);
+	int layer = settings[1].inherited_count || !settings[0].error_line;
+	if (settings[layer].error_line) settings_warning(layer,warning,_countof(warning));
+	swprintf_s(caption, _countof(caption), L"%s%s \u2014 tkeditor%s%s%s%s",
+		doc.saved == doc.revision ? L"" : L"*", *path ? path : L"Untitled", size,
+		*warning ? L" [" : L"",warning,*warning ? L"]" : L"");
 	SetWindowTextW(window, caption);
 }
 
@@ -95,8 +97,41 @@ static void update_scroll_limits(void)
 
 static void check_settings(void)
 {
-	BOOL changed = reload_settings(&settings[0]);
-	if (!reload_settings(&settings[1]) && !changed) return;
+	Settings next[2] = {0};
+	BOOL changed[2];
+	for (int i = 0; i < 2; ++i) changed[i] = read_settings(&settings[i],&next[i]);
+	if (!changed[0] && !changed[1]) return;
+	// Retry a rejected pair together. Either side may have released the key.
+	if (settings[0].inherited_count || settings[1].inherited_count) {
+		for (int i = 0; i < 2; ++i) {
+			if (changed[i] || !settings[i].error_line) continue;
+			settings[i].dirty = TRUE;
+			changed[i] = read_settings(&settings[i],&next[i]);
+		}
+	}
+	BOOL global = changed[0] && !next[0].error_line;
+	BOOL local = changed[1] && !next[1].error_line;
+	if (global || local) {
+		Settings *candidate = &next[local ? 1 : 0];
+		candidate->error_line = inherited_conflicts(global ? &next[0] : &settings[0],
+			local ? &next[1] : &settings[1],candidate);
+		// At startup keep the valid global file. During a reload, never install
+		// a global map that collides with the retained local settings.
+		if (global && local && candidate->error_line && inherited_conflicts(&next[0],&settings[1],NULL))
+			next[0].error_line = candidate->inherited_count ? candidate->inherited[0].line[0] : -1;
+	}
+	BOOL applied = FALSE;
+	for (int i = 0; i < 2; ++i) {
+		if (!changed[i]) continue;
+		apply_settings(&settings[i],&next[i]);
+		if (!settings[i].error_line) applied = TRUE;
+	}
+	if (!applied) {
+		title();
+		redraw();
+		return;
+	}
+	refresh_bindings();
 	refresh_snippets();
 	double offset = number_setting(settings[0].scroll_offset,settings[1].scroll_offset);
 	cursor_smoothness = number_setting(settings[0].cursor_smoothness,settings[1].cursor_smoothness);
@@ -117,6 +152,23 @@ static void check_settings(void)
 	refresh_search();
 	title();
 	redraw();
+}
+
+static void startup_settings(void)
+{
+	check_settings();
+	wchar_t message[1280] = {0};
+	for (int i = 0; i < 2; ++i) {
+		if (!settings[i].conflicts && !settings[i].inherited_count) continue;
+		wchar_t warning[272];
+		settings_warning(i,warning,_countof(warning));
+		size_t used = wcslen(message);
+		swprintf_s(message+used,_countof(message)-used,L"Skipped %s\n%s\n\n",settings[i].file,warning);
+	}
+	if (*message) {
+		wcscat_s(message,_countof(message),L"Fix the conflicting shortcuts and save to reload settings.");
+		MessageBoxW(window,message,L"tkeditor - Shortcut conflict",MB_ICONWARNING);
+	}
 }
 
 static void reveal(void)
@@ -457,12 +509,21 @@ static void paint_tabs(int width)
 	}
 }
 
-static int settings_error_row(void)
+static const Settings *settings_errors(void)
 {
 	for (int i = 0; i < 2; ++i)
-		if (settings[i].error_line > 0 && !_wcsicmp(settings[i].file,path))
-			return settings[i].error_line-1;
-	return -1;
+		if ((settings[i].error_line > 0 || settings[1-i].inherited_count) && !_wcsicmp(settings[i].file,path))
+			return &settings[i];
+	return NULL;
+}
+
+static const wchar_t *inherited_error(const Settings *s, int row)
+{
+	int layer = s == &settings[1];
+	const Settings *failed = s->inherited_count ? s : &settings[1-layer];
+	for (int i = 0; i < failed->inherited_count; ++i)
+		if (failed->inherited[i].line[layer] == row+1) return failed->inherited[i].message;
+	return NULL;
 }
 
 static BOOL paint(int width, int height)
@@ -482,7 +543,7 @@ static BOOL paint(int width, int height)
 	int cw = gpu.cw, ch = gpu.ch;
 	int origin = text_origin(), columns = visible_columns();
 	int caret_row = row_of(&doc, doc.cursor), stop = 0, caret = 0;
-	int error_row = settings_error_row();
+	const Settings *errors = settings_errors();
 	if (caret_count) a = b = 0;
 	int first = (int)floor(view);
 	int mark = bookmark_index(doc.bookmarks,first);
@@ -490,7 +551,10 @@ static BOOL paint(int width, int height)
 	for (int row = max(0,first); row < doc.count && row <= first+rows+(shift != 0); ++row) {
 		int y = tab_height()+pad + (row-first)*ch-shift;
 		int end = line_end(&doc, row);
-		if (row == error_row)
+		int conflict = errors && row < errors->conflict_rows ? errors->conflicts[row] : 0;
+		const wchar_t *message = errors ? inherited_error(errors,row) : NULL;
+		BOOL invalid = conflict || message || (errors && row+1 == errors->error_line);
+		if (invalid)
 			draw_quad(0, y, width, ch, RGB(78,39,46), 0);
 		else if (row == caret_row)
 			draw_quad(0, y, width, ch, RGB(28,33,42), 0);
@@ -505,7 +569,7 @@ static BOOL paint(int width, int height)
 			++mark;
 		}
 		UINT ink = row == caret_row ? RGB(118,216,232) : RGB(128,142,163);
-		if (row == error_row) ink = RGB(255,154,154);
+		if (invalid) ink = RGB(255,154,154);
 		int right = origin-2*pad;
 		for (int n = row+1; n; n /= 10) {
 			right -= cw;
@@ -514,6 +578,15 @@ static BOOL paint(int width, int height)
 		int begin = doc.lines[row];
 		if (caret_count) caret = paint_carets(caret,begin,end,origin,y,columns);
 		int p = paint_line(&doc,row,origin,y,left,columns,a,b);
+		if ((conflict || message) && p == end) {
+			wchar_t note[48];
+			if (conflict) {
+				swprintf_s(note,_countof(note),L"Shortcut conflicts with line %d",conflict);
+				message = note;
+			}
+			int col = max(0,column_of(&doc,end)-left+2);
+			if (col < columns) label(origin+col*cw,y,message,columns-col,ink,NULL);
+		}
 		while (stop < snippet.count && snippet.stops[stop].pos <= end) {
 			Stop field = snippet.stops[stop++];
 			if (field.pos < begin || field.pos > p) continue;
@@ -1188,10 +1261,21 @@ static void update_layout(int width, int height)
 	redraw();
 }
 
+static UINT hint_key;
+
 static void command(int id)
 {
 	Document *d = active_document();
 	switch (id) {
+	case cmd_palette: show_palette(action_palette); break;
+	case cmd_prev_tab: case cmd_next_tab: cycle_tab(id == cmd_prev_tab ? -1 : 1); break;
+	case cmd_hints:
+		if (!hints_held && !*definition.name && (!*path || c_source(path))) {
+			hints_held = TRUE;
+			hints.last = -1;
+			update_hints();
+		}
+		break;
 	case cmd_font_larger: case cmd_font_smaller: {
 		int size = gpu.font_size+(id == cmd_font_larger ? 1 : -1);
 		if (size < min_font_size || size > max_font_size) return;
@@ -1326,21 +1410,9 @@ static BOOL navigate(Document *d, Caret *caret, int key, BOOL ctrl, BOOL shift)
 static void key_down(int key)
 {
 	BOOL ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
-	if (ctrl && GetKeyState(VK_MENU) >= 0) {
-		switch (key) {
-		case 'D': case 'K':
-			if (!palette && !shift) command(key == 'D' ? cmd_next_match : cmd_skip_match);
-			return;
-		case 'A': command(cmd_all); return;
-		case 'X': command(palette ? cmd_cut : cmd_delete_line); return;
-		case 'C': command(cmd_copy); return;
-		case 'V': command(cmd_paste); return;
-		case 'Z': command(shift ? cmd_redo : cmd_undo); return;
-		case 'Y': command(cmd_redo); return;
-		}
-	}
 	switch (key) {
 	case VK_ESCAPE:
+		if (!hint_key) hide_hints();
 		if (caret_count || snippet.count) {
 			single_cursor();
 			end_snippet();
@@ -1364,20 +1436,48 @@ static void key_down(int key)
 	}
 }
 
+static int bound_command(UINT hotkey)
+{
+	if (LOWORD(hotkey) >= 256) return 0;
+	int id = bound[HIWORD(hotkey)][LOWORD(hotkey)];
+	if (palette) {
+		switch (id) {
+		case cmd_delete_line: return cmd_cut;
+		case cmd_hints: case cmd_back: case cmd_forward: case cmd_prev_tab: case cmd_next_tab:
+		case cmd_bookmark: case cmd_next_bookmark: case cmd_definition: case cmd_switch_header_source:
+		case cmd_next_match: case cmd_skip_match: case cmd_cursor_above: case cmd_cursor_below:
+		case cmd_move_up: case cmd_move_down: case cmd_duplicate_up: case cmd_duplicate_down:
+		case cmd_find_next: case cmd_find_previous: return 0;
+		}
+	}
+	return id;
+}
+
+static BOOL repeat_command(int id)
+{
+	switch (id) {
+	case cmd_back: case cmd_forward: case cmd_prev_tab: case cmd_next_tab:
+	case cmd_move_up: case cmd_move_down: case cmd_duplicate_up: case cmd_duplicate_down:
+	case cmd_font_larger: case cmd_font_smaller: case cmd_cursor_above: case cmd_cursor_below:
+	case cmd_find_next: case cmd_find_previous: case cmd_next_match: case cmd_skip_match:
+	case cmd_delete_line: case cmd_paste: case cmd_undo: case cmd_redo: return TRUE;
+	}
+	return FALSE;
+}
+
 static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 {
 	static wchar_t high;
 	static int wheel;
-	if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && (w == VK_LEFT || w == VK_RIGHT) &&
-		!palette && GetKeyState(VK_MENU) < 0 && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
-		command(w == VK_LEFT ? cmd_back : cmd_forward);
-		return 0;
-	}
-	// Ctrl+Alt can arrive as either a regular or a system key.
-	if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && (w == VK_UP || w == VK_DOWN) &&
-		!palette && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) < 0 && GetKeyState(VK_SHIFT) >= 0) {
-		command(w == VK_UP ? cmd_cursor_above : cmd_cursor_below);
-		return 0;
+	if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+		int id = bound_command(current_hotkey((UINT)w));
+		if (id) {
+			if ((l & (1L<<30)) && !repeat_command(id)) return 0;
+			if (id == cmd_line_cursors && palette) close_palette();
+			if (id == cmd_hints) hint_key = (UINT)w;
+			command(id);
+			return 0;
+		}
 	}
 	switch (msg) {
 	case WM_SYSCOMMAND:
@@ -1390,57 +1490,13 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 	case WM_CONTEXTMENU:
 		return 0;
 	case WM_SYSKEYDOWN:
-		if ((w == VK_UP || w == VK_DOWN) && !palette && GetKeyState(VK_MENU) < 0 && GetKeyState(VK_CONTROL) >= 0) {
-			if (GetKeyState(VK_SHIFT) < 0) command(w == VK_UP ? cmd_duplicate_up : cmd_duplicate_down);
-			else command(w == VK_UP ? cmd_move_up : cmd_move_down);
-			return 0;
-		}
-		if (w == VK_MENU && !(l & (1L<<30)) && GetKeyState(VK_CONTROL) >= 0 &&
-			!palette && !*definition.name && (!*path || c_source(path))) {
-			hints_held = TRUE;
-			hints.last = -1;
-			update_hints();
-		}
-		if (w == VK_MENU) return 0;
-		break;
+		// Unbound Alt combinations must not trigger Windows menu or close commands.
+		return 0;
 	case WM_SYSKEYUP: case WM_KEYUP:
-		if (w == VK_MENU) { hide_hints(); return 0; }
+		if (w == hint_key) { hint_key = 0; hide_hints(); return 0; }
 		break;
 	case WM_KEYDOWN:
-		if ((w == VK_ADD || w == VK_SUBTRACT) && GetKeyState(VK_CONTROL) < 0 &&
-			GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
-			command(w == VK_ADD ? cmd_font_larger : cmd_font_smaller);
-		} else if (!palette && (w == VK_PRIOR || w == VK_NEXT) && GetKeyState(VK_CONTROL) < 0 &&
-			GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
-			cycle_tab(w == VK_PRIOR ? -1 : 1);
-		} else if (w == VK_F1) {
-			if (!(l & (1L<<30))) show_palette(action_palette);
-		} else if (w == VK_F3 && !palette && GetKeyState(VK_CONTROL) >= 0) {
-			command(GetKeyState(VK_SHIFT) < 0 ? cmd_find_previous : cmd_find_next);
-		} else if ((w == 'X' || w == 'C') && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0 &&
-			GetKeyState(VK_MENU) >= 0) {
-			if (!palette && !(l & (1L<<30))) command(w == 'X' ? cmd_bookmark : cmd_next_bookmark);
-		} else if ((w == 'F' || w == 'L' || w == 'O') && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0 &&
-			GetKeyState(VK_MENU) >= 0) {
-			if (!(l & (1L<<30))) {
-				if (w == 'L' && palette) close_palette();
-				command(w == 'L' ? cmd_line_cursors : w == 'O' ? cmd_symbols : cmd_search);
-			}
-		} else if ((w == 'N' || w == 'P' || w == 'S' || w == 'G' || w == 'O' || w == 'W' || w == 'F' || w == 'I' || w == 'U') && GetKeyState(VK_CONTROL) < 0 &&
-			GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
-			if (l & (1L<<30)) return 0;
-			switch (w) {
-			case 'N': command(cmd_new); break;
-			case 'P': command(cmd_open); break;
-			case 'I': if (!palette) command(cmd_switch_header_source); break;
-			case 'U': if (!palette) command(cmd_definition); break;
-			case 'S': command(cmd_save); break;
-			case 'G': command(cmd_line); break;
-			case 'F': command(cmd_find); break;
-			case 'O': command(cmd_snippet); break;
-			case 'W': command(cmd_close); break;
-			}
-		} else if (!palette || !palette_key((int)w)) key_down((int)w);
+		if (!palette || !palette_key((int)w)) key_down((int)w);
 		return 0;
 	case WM_CHAR: {
 		wchar_t c = (wchar_t)w;
@@ -1539,7 +1595,7 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		}
 		return 0;
 	case WM_SETFOCUS: if (gpu.cw) reset_blink(); return 0;
-	case WM_KILLFOCUS: hide_hints(); KillTimer(hwnd, 1); high = 0; redraw(); return 0;
+	case WM_KILLFOCUS: hint_key = 0; hide_hints(); KillTimer(hwnd, 1); high = 0; redraw(); return 0;
 	case search_finished: if (worker) poll_search(); return 0;
 	case python_finished: finish_python(); return 0;
 	case settings_changed:
@@ -1625,11 +1681,19 @@ static DWORD parse_launch(const wchar_t *line, wchar_t *file)
 static void dispatch_editor_message(MSG *msg)
 {
 	BOOL key = msg->hwnd == window && (msg->message == WM_KEYDOWN || msg->message == WM_SYSKEYDOWN);
-	if (key && python_hotkey((UINT)msg->wParam,msg->lParam)) return;
-	// Dispatch Ctrl shortcuts without generating text such as Ctrl+I (Tab)
-	// or Ctrl+M (Enter). AltGr layouts need Ctrl+Alt translated normally.
-	if (!key || GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_MENU) < 0)
-		TranslateMessage(msg);
+	BOOL translate = TRUE;
+	if (key) {
+		UINT hotkey = current_hotkey((UINT)msg->wParam);
+		const Snippet *script = palette ? NULL : python_binding(hotkey);
+		if (script) {
+			if (!(msg->lParam & (1L<<30))) run_python(script);
+			return;
+		}
+		// Unbound Ctrl+Alt combinations still need translation for AltGr.
+		UINT mods = HIWORD(hotkey);
+		translate = !bound_command(hotkey) && (!(mods & MOD_CONTROL) || (mods & MOD_ALT));
+	}
+	if (translate) TranslateMessage(msg);
 	DispatchMessageW(msg);
 }
 
@@ -1682,6 +1746,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 	RECT r;
 	GetClientRect(window, &r);
 	SendMessageW(window, WM_SIZE, SIZE_RESTORED, MAKELPARAM(r.right,r.bottom));
+	if (!load_default_keys()) { report(ERROR_INVALID_DATA); return 1; }
+	refresh_bindings();
 	init_settings(root);
 	if (ensure_global_settings())
 		MessageBoxW(window,L"Could not create .tkeditor beside tkeditor.exe. To save global settings, move the executable to a writable folder.",
@@ -1694,7 +1760,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 	}
 	if (!start_settings_watch(window))
 		MessageBoxW(window,L"Could not start settings hot reload.",L"tkeditor",MB_ICONWARNING);
-	check_settings();
+	startup_settings();
 	SetTimer(window, 2, 500, NULL);
 	if (*file) change_document(open_existing,file);
 	else if (*root) command(cmd_open);

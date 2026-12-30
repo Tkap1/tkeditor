@@ -2149,12 +2149,17 @@ static void navigation(void)
 	puts("Working directory and file navigation passed");
 }
 
-static void write_rules(int layer, const wchar_t *text)
+static void save_rules(int layer, const wchar_t *text)
 {
 	Document source;
 	assert(init_document(&source, text, (int)wcslen(text)));
 	assert(!save_file(&source, settings[layer].file));
 	destroy_document(&source);
+}
+
+static void write_rules(int layer, const wchar_t *text)
+{
+	save_rules(layer,text);
 	check_settings();
 }
 
@@ -2364,6 +2369,126 @@ static void settings_watch_tests(const wchar_t *folder)
 	puts("Settings directory notifications, locked retries, renames and deletion passed");
 }
 
+static void keybinding_tests(void)
+{
+	assert(_countof(actions) == cmd_count-1);
+	for (int i = 0; i < (int)_countof(actions); ++i) {
+		int id = actions[i].id;
+		assert(command_id(actions[i].internal) == id);
+		for (int j = 0; j < i; ++j) assert(actions[j].id != id);
+		for (int j = 0; j < 2; ++j) {
+			UINT k = defaults.items[id].key[j];
+			if (k) assert(bound_command(k) == id);
+		}
+	}
+	write_rules(0,L"go_to_line: \"CTRL+j\";\ncommand_palette: \"F8\";\nexit: null;\n"
+		L"show_function_hints: \"F9\";\nnew_file: \"Alt+N\";\nredo: \"Ctrl+R\";");
+	assert(!settings[0].error_line && !wcscmp(shortcuts[cmd_line],L"CTRL+j"));
+	assert(!bound_command(parse_hotkey(L"Ctrl+Y")) && !bound_command(parse_hotkey(L"Ctrl+Shift+Z")));
+	press_ctrl('G',FALSE);
+	press_key(VK_F1,FALSE,FALSE);
+	press_alt(VK_F4);
+	assert(IsWindow(window) && !palette);
+	press_key(VK_F8,FALSE,FALSE);
+	assert(palette == action_palette);
+	type_query(L"go_to_line");
+	assert(results && actions[matches[0].index].id == cmd_line && paint(500,300));
+	type_query(L"\r");
+	assert(palette == line_palette);
+	close_palette();
+	press_ctrl('J',FALSE);
+	assert(palette == line_palette);
+	close_palette();
+	press_alt('N');
+	assert(tab_count == 2 && !doc.length);
+	command(cmd_close);
+	press_modified(VK_MENU,FALSE,FALSE,TRUE);
+	assert(!hints_held);
+	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
+	press_key(VK_F9,FALSE,FALSE);
+	assert(hints_held);
+	SendMessageW(window,WM_KEYUP,VK_F9,0);
+	assert(!hints_held);
+
+	int width = tab_width;
+	write_rules(1,L"indentation_display_size: 11;\nopen_local_settings: \"F8\";");
+	assert(settings[1].error_line == 2 && tab_width == width);
+	assert(bound_command(parse_hotkey(L"F8")) == cmd_palette);
+	const wchar_t *message = inherited_error(&settings[1],1);
+	assert(message && wcsstr(message,L"F8") && wcsstr(message,L"command_palette: null;"));
+	assert(inherited_error(&settings[0],1) == message);
+	write_rules(1,L"go_to_line: \"Ctrl+P\";\nopen_local_settings: \"F8\";\ncommand_palette: null;");
+	assert(!settings[1].error_line && !*shortcuts[cmd_open] && !*shortcuts[cmd_palette]);
+	assert(!bound_command(parse_hotkey(L"Ctrl+J")));
+	press_ctrl('P',FALSE);
+	assert(palette == line_palette);
+	close_palette();
+	write_rules(1,L"go_to_line: \"Ctrl+P\";\nfind: \"F7, CTRL+p\";\nnew_file: null;\nindentation_display_size: 11;");
+	assert(settings[1].error_line == 1 && settings[1].conflicts[0] == 2 && settings[1].conflicts[1] == 1);
+	assert(tab_width == width && *shortcuts[cmd_new] && bound_command(parse_hotkey(L"Ctrl+P")) == cmd_line);
+	assert(!bound_command(parse_hotkey(L"F7")));
+	write_rules(1,L"\"python_A\": \"\"\"\n# hotkey: Shift+Ctrl+J\npass\n\"\"\"\n"
+		L"find: \"CTRL+SHIFT+j\";\nsave: \"F7\";\nredo: \"F7\";");
+	assert(settings[1].error_line == 2 && settings[1].conflicts[1] == 5 && settings[1].conflicts[4] == 2);
+	assert(settings[1].conflicts[5] == 7 && settings[1].conflicts[6] == 6 && !settings[1].snippet_count);
+	write_rules(1,L"find: null;\ngo_to_line: \"Ctrl+Bogus\";");
+	assert(settings[1].error_line == 2 && !settings[1].conflicts && bound_command(parse_hotkey(L"Ctrl+P")) == cmd_line);
+	write_rules(1,L"go_to_line: null;\nfind: \"Ctrl+P\";\nnew_file: null;");
+	assert(!settings[1].error_line && !*shortcuts[cmd_line] && !*shortcuts[cmd_new]);
+	assert(bound_command(parse_hotkey(L"Ctrl+P")) == cmd_find);
+	write_rules(0,L"save: \"Ctrl+R, Shift+Ctrl+J\";");
+	write_rules(1,L"find: \"CTRL+SHIFT+j\";");
+	assert(settings[1].error_line == 1 && bound_command(parse_hotkey(L"Ctrl+Shift+J")) == cmd_save);
+	assert(wcsstr(inherited_error(&settings[1],0),L"save: null;"));
+	write_rules(0,L"save: \"Ctrl+R\";");
+	assert(!settings[1].error_line && bound_command(parse_hotkey(L"Ctrl+Shift+J")) == cmd_find);
+	write_rules(0,L"save: \"Shift+Ctrl+J\";");
+	assert(settings[0].error_line == 1 && bound_command(parse_hotkey(L"Ctrl+R")) == cmd_save);
+	write_rules(1,L"find: \"CTRL+SHIFT+j\";\nsave: \"F9\";");
+	assert(!settings[0].error_line && !settings[1].error_line && bound_command(parse_hotkey(L"F9")) == cmd_save);
+	write_rules(1,L"\"python_Local\": \"\"\"\n# hotkey: Ctrl+Shift+J\npass\n\"\"\"");
+	assert(settings[1].error_line == 2 && wcsstr(inherited_error(&settings[1],1),L"save: null;"));
+	write_rules(0,L"\"python_Global\": \"\"\"\n# hotkey: Ctrl+Shift+J\npass\n\"\"\"");
+	assert(settings[1].error_line == 2 && wcsstr(inherited_error(&settings[1],1),L"python_Global"));
+	write_rules(1,L"\"python_Global\": \"\"\"\n# hotkey: Ctrl+Shift+J\npass\n\"\"\"");
+	assert(!settings[1].error_line && python_binding(parse_hotkey(L"Ctrl+Shift+J"))->local);
+	write_rules(0,L"go_to_line: \"Ctrl+J\";");
+	assert(DeleteFileW(settings[1].file));
+	check_settings();
+	assert(bound_command(parse_hotkey(L"Ctrl+J")) == cmd_line);
+	write_rules(0,L"# defaults");
+	assert(bound_command(parse_hotkey(L"Ctrl+G")) == cmd_line);
+	assert(bound_command(parse_hotkey(L"Alt+F4")) == cmd_exit);
+	puts("Command names, remapping, overrides, conflicts and unbinding passed");
+}
+
+static void startup_binding_tests(void)
+{
+	assert(DeleteFileW(settings[0].file));
+	check_settings();
+	const wchar_t duplicate[] = L"save: \"F8\";\n# comment\nfind: \"f8\";";
+	for (int i = 0; i < 3; ++i) {
+		assert(!settings[0].present && !settings[1].present);
+		save_rules(0,i == 0 ? duplicate : L"save: \"F8\";");
+		save_rules(1,i == 1 ? duplicate : L"find: \"F8\";");
+		expected_detail = i == 0 ? L"global .tkeditor shortcut conflict on lines 1 and 3" :
+			i == 1 ? L"local .tkeditor shortcut conflict on lines 1 and 3" : L"save: null;";
+		startup_settings();
+		assert(!expected_detail && settings[i != 0].error_line == 1);
+		assert(bound_command(parse_hotkey(L"F8")) == (i == 0 ? cmd_find : cmd_save));
+		if (i == 2) {
+			assert(inherited_error(&settings[0],0) && inherited_error(&settings[1],0));
+			write_rules(1,L"find: \"F8\";\nsave: null;");
+			assert(!settings[1].error_line && !settings[1].inherited_count);
+			assert(bound_command(parse_hotkey(L"F8")) == cmd_find && !*shortcuts[cmd_save]);
+		}
+		assert(DeleteFileW(settings[0].file) && DeleteFileW(settings[1].file));
+		check_settings();
+		assert(!bound_command(parse_hotkey(L"F8")));
+	}
+	puts("Startup shortcut conflicts within and across settings files passed");
+}
+
 static void color_settings(void)
 {
 	init_settings(L"");
@@ -2392,6 +2517,8 @@ static void color_settings(void)
 	destroy_document(&generated);
 	destroy_document(&example);
 	puts("Embedded global settings creation and existing file preservation passed");
+	keybinding_tests();
+	startup_binding_tests();
 	scroll_settings();
 	syntax_colors();
 	Document sample;
@@ -2530,14 +2657,23 @@ static void settings_commands(void)
 	assert(GetFileAttributesW(settings[1].file) == INVALID_FILE_ATTRIBUTES);
 	command(cmd_undo);
 	write_rules(1, L"# local\nadd_blacklist_file: \"*+\\.funcs\";");
-	assert(settings[1].error_line == 2 && settings_error_row() == -1);
+	assert(settings[1].error_line == 2 && !settings_errors());
 	command(cmd_local_settings);
-	assert(settings_error_row() == 1 && paint(400,200));
+	assert(settings_errors() == &settings[1] && paint(400,200));
+	command(cmd_all);
+	const wchar_t duplicate[] = L"save: \"Ctrl+J\";\n# comment\nfind: \"CTRL+j\";";
+	edit(duplicate,_countof(duplicate)-1,0);
+	press_ctrl('S',FALSE);
+	check_settings();
+	assert(settings_errors() == &settings[1] && paint(800,200));
+	assert(settings[1].conflicts[0] == 3 && !settings[1].conflicts[1] && settings[1].conflicts[2] == 1);
+	wchar_t caption[MAX_PATH+128];
+	assert(GetWindowTextW(window,caption,_countof(caption)) && wcsstr(caption,L"shortcut conflict on lines 1 and 3"));
 	command(cmd_all);
 	edit(L"# local",7,0);
 	press_ctrl('S',FALSE);
 	check_settings();
-	assert(!settings[1].error_line && settings_error_row() == -1);
+	assert(!settings[1].error_line && !settings_errors() && !settings[1].conflicts);
 	assert(!wcscmp(doc.text,L"# local"));
 	assert(DeleteFileW(settings[0].file));
 	expected_message = L"Global settings not found.";
@@ -2723,7 +2859,7 @@ static void python_tests(void)
 	write_rules(0,rules);
 	assert(!settings[0].error_line && settings[0].snippet_count == 5);
 	assert(parse_hotkey(L"CTRL+Shift+e") == MAKELONG('E',MOD_CONTROL|MOD_SHIFT));
-	assert(!parse_hotkey(L"Alt+F4") && !parse_hotkey(L"E") && !parse_hotkey(L"F25"));
+	assert(!parse_hotkey(L"Ctrl+Ctrl+F4") && !parse_hotkey(L"E") && !parse_hotkey(L"F25"));
 	press_ctrl('O',FALSE);
 	assert(results == 1 && !wcscmp(item_name(matches[0].index),L"plain"));
 	close_palette();
@@ -3170,6 +3306,8 @@ static void rendering(void)
 int main(void)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
+	assert(load_default_keys());
+	refresh_bindings();
 	editing();
 	file_io();
 	save_matrix();

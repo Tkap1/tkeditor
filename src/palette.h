@@ -1,51 +1,5 @@
 #pragma once
 
-static const struct {
-	int id;
-	const wchar_t *name, *shortcut;
-} actions[] = {
-	{cmd_open, L"Open File", L"Ctrl+P"},
-	{cmd_switch_header_source, L"Switch Between Header and Source", L"Ctrl+I"},
-	{cmd_find, L"Find", L"Ctrl+F"},
-	{cmd_find_next, L"Find Next", L"F3"},
-	{cmd_find_previous, L"Find Previous", L"Shift+F3"},
-	{cmd_search, L"Global Search", L"Ctrl+Shift+F"},
-	{cmd_symbols, L"Go to Symbol", L"Ctrl+Shift+O"},
-	{cmd_definition, L"Go to Definition", L"Ctrl+U"},
-	{cmd_back, L"Go Back", L"Alt+Left"},
-	{cmd_forward, L"Go Forward", L"Alt+Right"},
-	{cmd_font_larger, L"Increase Font Size", L"Ctrl+Numpad +"},
-	{cmd_font_smaller, L"Decrease Font Size", L"Ctrl+Numpad -"},
-	{cmd_line, L"Go to Line", L"Ctrl+G"},
-	{cmd_bookmark, L"Toggle Line Bookmark", L"Ctrl+Shift+X"},
-	{cmd_next_bookmark, L"Next Bookmark", L"Ctrl+Shift+C"},
-	{cmd_snippet, L"Insert Snippet", L"Ctrl+O"},
-	{cmd_python, L"Run Python Snippet", L""},
-	{cmd_new, L"New File", L"Ctrl+N"},
-	{cmd_save, L"Save", L"Ctrl+S"},
-	{cmd_as, L"Save As", L""},
-	{cmd_close, L"Close File", L"Ctrl+W"},
-	{cmd_global_settings, L"Open Global Settings", L""},
-	{cmd_local_settings, L"Open Local Settings", L""},
-	{cmd_undo, L"Undo", L"Ctrl+Z"},
-	{cmd_redo, L"Redo", L"Ctrl+Y"},
-	{cmd_delete_line, L"Delete Line", L"Ctrl+X"},
-	{cmd_move_up, L"Move Line Up", L"Alt+Up"},
-	{cmd_move_down, L"Move Line Down", L"Alt+Down"},
-	{cmd_duplicate_up, L"Duplicate Line Above", L"Alt+Shift+Up"},
-	{cmd_duplicate_down, L"Duplicate Line Below", L"Alt+Shift+Down"},
-	{cmd_line_cursors, L"Add Cursors to Line Ends", L"Ctrl+Shift+L"},
-	{cmd_cursor_above, L"Add Cursor Above", L"Ctrl+Alt+Up"},
-	{cmd_cursor_below, L"Add Cursor Below", L"Ctrl+Alt+Down"},
-	{cmd_next_match, L"Add Next Occurrence", L"Ctrl+D"},
-	{cmd_skip_match, L"Skip Current Occurrence", L"Ctrl+K"},
-	{cmd_cut, L"Cut", L""},
-	{cmd_copy, L"Copy", L"Ctrl+C"},
-	{cmd_paste, L"Paste", L"Ctrl+V"},
-	{cmd_all, L"Select All", L"Ctrl+A"},
-	{cmd_exit, L"Exit", L"Alt+F4"}
-};
-
 typedef struct { int index, score; } Match;
 static enum Palette { hidden, action_palette, file_palette, line_palette, snippet_palette, python_palette, search_palette, symbol_palette, find_palette } palette;
 static const Snippet **choices;
@@ -196,6 +150,8 @@ static void filter_palette(BOOL typing)
 	if (palette == search_palette) queue_search(typing);
 	for (int i = 0; i < count; ++i) {
 		int score = match_score(item_name(i), query.text, NULL);
+		if (palette == action_palette && score < 0)
+			score = match_score(actions[i].internal,query.text,NULL);
 		if (score >= 0) matches[results++] = (Match){i, score};
 	}
 	if (*query.text && results > 1) qsort(matches, results, sizeof(Match), compare_matches);
@@ -289,7 +245,7 @@ static Layout palette_layout(void)
 	RECT r;
 	GetClientRect(window, &r);
 	int row = gpu.ch+8;
-	int w = max(1,min(80*gpu.cw,r.right-2*pad));
+	int w = max(1,min((palette == action_palette ? 92 : 80)*gpu.cw,r.right-2*pad));
 	int limit = max(1,min(12,(r.bottom-5*pad-row)/row));
 	int context = 0, extra = 0;
 	if (search_dialog()) {
@@ -609,14 +565,29 @@ static void paint_palette(void)
 		if (i == selected) rounded_box(p.x+pad,y,p.w-2*pad,p.row,4,RGB(8,68,109));
 		const wchar_t *name = item_name(index);
 		Highlight hits = {0};
-		match_score(name, query.text, &hits);
+		int score = match_score(name,query.text,&hits);
+		if (palette == action_palette) {
+			const wchar_t *internal = actions[index].internal;
+			const wchar_t *shortcut = shortcuts[actions[index].id];
+			int n = (int)wcslen(shortcut);
+			if (n+6 > p.cells) n = 0;
+			int space = p.cells-(n ? n+2 : 0);
+			int column = min(34,space-(int)wcslen(internal));
+			if (column < (int)wcslen(name)+2) column = 0;
+			if (column) label(x,y+4,name,column,result_color(hits.span),hits.letters);
+			if (score < 0) match_score(internal,query.text,&hits);
+			label(x+column*gpu.cw,y+4,internal,space-column,column ? muted : white,
+				score < 0 ? hits.letters : NULL);
+			if (n && space > 0) label(x+(p.cells-n)*gpu.cw,y+4,shortcut,n,muted,NULL);
+			continue;
+		}
 		int length = (int)wcslen(name);
 		int skip = length > p.cells ? length-p.cells+1 : 0;
 		if (IS_LOW_SURROGATE(name[skip])) ++skip;
 		if (skip) label(x,y+4,L"…",1,muted,NULL);
 		label(x+(skip ? gpu.cw : 0),y+4,name+skip,p.cells,result_color(hits.span),hits.letters+skip);
-		if (palette == action_palette || (palette == python_palette && choices[index]->shortcut)) {
-			const wchar_t *shortcut = palette == action_palette ? actions[index].shortcut : choices[index]->shortcut;
+		if (palette == python_palette && choices[index]->shortcut) {
+			const wchar_t *shortcut = choices[index]->shortcut;
 			int n = (int)wcslen(shortcut);
 			if (length+n+2 <= p.cells) label(x+(p.cells-n)*gpu.cw,y+4,shortcut,n,muted,NULL);
 		}

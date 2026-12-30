@@ -232,21 +232,3 @@ static void finish_python(void)
 	}
 	free(data);
 }
-
-static BOOL python_hotkey(UINT key, LPARAM flags)
-{
-	if (palette) return FALSE;
-	UINT mods = (GetKeyState(VK_CONTROL) < 0 ? MOD_CONTROL : 0) |
-		(GetKeyState(VK_SHIFT) < 0 ? MOD_SHIFT : 0) | (GetKeyState(VK_MENU) < 0 ? MOD_ALT : 0);
-	if (!(mods & (MOD_CONTROL|MOD_ALT)) && (key < VK_F1 || key > VK_F24)) return FALSE;
-	for (int layer = 1; layer >= 0; --layer) {
-		for (int i = settings[layer].snippet_count-1; i >= 0; --i) {
-			const Snippet *item = &settings[layer].snippets[i];
-			if (item->hotkey != (UINT)MAKELONG(key,mods)) continue;
-			if (overridden_snippet(layer,i)) continue;
-			if (!(flags & (1L<<30))) run_python(item);
-			return TRUE;
-		}
-	}
-	return FALSE;
-}

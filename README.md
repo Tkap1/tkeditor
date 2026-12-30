@@ -10,7 +10,7 @@ All the design (except for a few visual things) is done by me.
 
 ## Commands and shortcuts
 
-Press **F1** and type a command name to filter the palette. A dash means the command is available through the palette without a default shortcut.
+Press **F1** and type a command name or its internal name to filter the palette. The table shows default shortcuts. A dash means the command has no default shortcut. See [Keybindings](#keybindings) to remap commands.
 
 | Command | Key | Brief explanation |
 | --- | --- | --- |
@@ -108,6 +108,37 @@ To open files by double-clicking in Windows Explorer, right-click a file, choose
 The settings filename is `.tkeditor` for both global and project settings.
 
 Local settings require launching with a file or directory. If the launch directory contains the executable, Open Global Settings and Open Local Settings open the same file. If the requested file is missing, the editor displays a message and leaves the current document untouched. Neither command creates files.
+
+### Keybindings
+
+The command palette shows the internal name used in `.tkeditor` and the current shortcut. Edit the global file for all projects or the local file for one project. Save to apply the change immediately.
+
+```txt
+go_to_line: "CTRL+g";
+save_as: "Ctrl+Shift+S";
+redo: "Ctrl+Y, Ctrl+Shift+Z";
+delete_line: null;
+cut: "Ctrl+X";
+```
+
+- Each entry replaces the command's previous shortcuts. Use `null` to unbind it, or separate two alternatives with a comma. Removing the entry restores the inherited binding.
+- Local settings replace global bindings for the same command. Commands omitted from both files inherit the [embedded defaults](.tkeditor.example).
+- Key names ignore case. Combine `Ctrl`, `Shift` and `Alt` in any order. Letters and digits require Ctrl or Alt. Other keys include `F1` through `F24`, arrow keys, `PageUp`, `PageDown`, `Home`, `End`, `Insert`, `Delete`, `Backspace`, `Enter`, `Tab`, `Escape`, `Space`, `NumpadPlus`, `NumpadMinus`, `NumpadMultiply`, `NumpadDivide`, `Plus`, `Minus`, `Comma`, `Period` and `Slash`.
+- Hold the key assigned to `show_function_hints` to display hints. This command also accepts `Alt` alone. If you run it from the palette, press Escape to dismiss the hints.
+- Remapping applies to named commands. Basic text movement, typing and dialog-specific controls retain their usual behavior unless a shortcut takes the key. If you unbind `command_palette`, edit `.tkeditor` directly to restore it.
+
+#### Shortcut conflicts
+
+Shortcuts assigned in the two settings files must be unique across commands and Python snippets. Both alternatives count. For example, if the global file binds `Ctrl+G` to `go_to_line`, put both lines below in the local file to give that shortcut to `find` in this workspace.
+
+```txt
+go_to_line: null;
+find: "Ctrl+G";
+```
+
+The editor highlights both conflicting lines, even across files. The message names the global owner and shows how to free the shortcut. Saving either file rechecks the conflict. Until it is resolved, the editor keeps the last valid settings for the rejected file.
+
+If a conflict already exists at launch, a warning identifies the skipped file and line numbers. A duplicate within one file skips that file. A conflict between files skips the local file and keeps the global settings. The editor still opens the workspace, and you can correct the settings without restarting.
 
 ### Tab width
 
@@ -238,7 +269,7 @@ subprocess.Popen(["notepad.exe"])
 
 **Only run trusted scripts and evaluate trusted expressions.** Python runs with your permissions and can launch programs, read files and change them. The editor asks before running a project script, even from a shortcut. Selecting `1+1` and running **Evaluate selection** replaces it with a selected `2`. Python's `eval` can also execute arbitrary code.
 
-The optional first line `# hotkey: Ctrl+Shift+U` binds a shortcut while the document has focus. Use Ctrl or Alt with a letter or digit, optionally adding Shift, or use F1 through F24 with optional modifiers. Alt+F4 is reserved. Script bindings take priority over built-in editor shortcuts. If a shortcut is assigned twice, the last effective definition wins, with local settings taking priority.
+The optional first line `# hotkey: Ctrl+Shift+U` binds a shortcut while the document has focus. Use a single shortcut in the [keybinding format](#keybindings). Script hotkeys follow the same [conflict rules](#shortcut-conflicts) as command shortcuts.
 
 Each run receives a snapshot of the current document.
 
@@ -302,7 +333,7 @@ Tests cover argument parsing, quoted folders with spaces, empty directories, pal
 
 ### Dialog controls
 
-The editor's input fields share the document's editing controls. In these fields, Ctrl+X cuts the selection. Each field has its own temporary selection and undo history. Closing it discards that history and leaves the document's editing history intact.
+The editor's input fields share the document's editing controls. In these fields, the Delete Line shortcut cuts the selection. Each field has its own temporary selection and undo history. Closing it discards that history and leaves the document's editing history intact.
 
 Fields accept one line of up to 259 UTF-16 code units. Enter confirms the input. Tab inserts nothing. Pasting stops at the first tab, line break or other control character. These shortcuts apply to the editor's own fields. Native Windows file dialogs use Windows controls.
 
@@ -419,7 +450,7 @@ The skipped count includes inaccessible paths, unsupported files such as binary 
 
 The font size range is 6–48 points. Each launch starts at 13 points. The window title shows the size, such as `[14 pt]`, only when it differs from the default.
 
-The main window suppresses the Windows system menu, including Alt followed by Down, Alt+Space, clicks on the title-bar icon and title-bar right-clicks. Alt+F4 and the standard window buttons still work.
+The main window suppresses the Windows system menu, including Alt followed by Down, Alt+Space, clicks on the title-bar icon and title-bar right-clicks. The Exit shortcut and standard window buttons still work.
 
 Ctrl shortcuts run without inserting control characters. Ctrl+I and Ctrl+M no longer act as Tab or Enter in the document, snippet fields or dialogs. Ctrl+Alt remains available for AltGr text input.
 
