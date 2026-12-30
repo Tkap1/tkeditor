@@ -599,6 +599,118 @@ static void occurrence_cursors(void)
 	puts("Add and skip occurrences, wraparound and primary cursor history passed");
 }
 
+static void line_move_tests(void)
+{
+	command(cmd_all);
+	const wchar_t sample[] = L"\tab\r\n\nlast";
+	edit(sample,_countof(sample)-1,0);
+	move_caret(&doc,2,FALSE);
+	Edit *before = doc.undo;
+	press_modified(VK_UP,FALSE,FALSE,TRUE);
+	assert(doc.undo == before && doc.cursor == 2);
+	assert(!doc.bookmarks.count);
+	toggle_bookmark();
+	press_modified(VK_DOWN,FALSE,FALSE,TRUE);
+	assert(!wcscmp(doc.text,L"\r\n\tab\nlast") && doc.cursor == 4 && doc.anchor == 4);
+	assert(doc.bookmarks.items[0].row == 1);
+	press_modified(VK_DOWN,FALSE,FALSE,TRUE);
+	assert(!wcscmp(doc.text,L"\r\nlast\n\tab") && doc.cursor == doc.length-1);
+	assert(doc.bookmarks.items[0].row == 2);
+	before = doc.undo;
+	press_modified(VK_DOWN,FALSE,FALSE,TRUE);
+	assert(doc.undo == before);
+	command(cmd_undo);
+	assert(doc.cursor == 4 && doc.bookmarks.items[0].row == 1);
+	command(cmd_redo);
+	assert(doc.cursor == doc.length-1 && doc.bookmarks.items[0].row == 2);
+	toggle_bookmark();
+	doc.anchor = doc.length;
+	doc.cursor = doc.lines[1];
+	command(cmd_line_cursors);
+	press_modified(VK_UP,FALSE,FALSE,TRUE);
+	assert(!wcscmp(doc.text,L"last\r\n\tab\n") && caret_count == 2 && !primary_index);
+	assert(carets[0].pos == 4 && carets[1].pos == 9);
+	command(cmd_undo);
+	assert(caret_count == 2 && carets[0].pos == 6 && carets[1].pos == doc.length);
+	command(cmd_redo);
+	assert(caret_count == 2 && carets[0].pos == 4 && carets[1].pos == 9);
+	press_modified(VK_DOWN,FALSE,FALSE,TRUE);
+	assert(!wcscmp(doc.text,L"\r\nlast\n\tab") && caret_count == 2);
+	press_key(VK_ESCAPE,FALSE,FALSE);
+
+	command(cmd_all);
+	const wchar_t repeated[] = L"x\nabc\nx x\nz\nx";
+	edit(repeated,_countof(repeated)-1,0);
+	doc.anchor = 0;
+	doc.cursor = 1;
+	for (int i = 0; i < 3; ++i) press_ctrl('D',FALSE);
+	press_modified(VK_UP,FALSE,FALSE,TRUE);
+	assert(!wcscmp(doc.text,L"x\nx x\nabc\nx\nz") && caret_count == 4);
+	assert(carets[0].pos == 1 && carets[1].pos == 3 && carets[2].pos == 5 && carets[3].pos == 11);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,repeated) && caret_count == 4 && primary_index == 3);
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	puts("Alt line moves, boundaries, adjacent and shared lines, bookmarks and history passed");
+}
+
+static void selected_line_tests(void)
+{
+	BOOL crlf = doc.crlf;
+	doc.crlf = FALSE;
+	command(cmd_all);
+	const wchar_t sample[] = L"top\none\r\ntwo\nend";
+	edit(sample,_countof(sample)-1,0);
+	doc.anchor = doc.lines[1]+1;
+	doc.cursor = doc.lines[2]+2;
+	press_modified(VK_UP,FALSE,FALSE,TRUE);
+	assert(!wcscmp(doc.text,L"one\ntwo\r\ntop\nend"));
+	assert(doc.anchor == 1 && doc.cursor == doc.lines[1]+2);
+	press_modified(VK_DOWN,FALSE,FALSE,TRUE);
+	assert(!wcscmp(doc.text,sample));
+	assert(doc.anchor == doc.lines[1]+1 && doc.cursor == doc.lines[2]+2);
+	press_modified(VK_DOWN,FALSE,TRUE,TRUE);
+	assert(!wcscmp(doc.text,L"top\none\r\ntwo\none\r\ntwo\nend"));
+	assert(doc.anchor == doc.lines[3]+1 && doc.cursor == doc.lines[4]+2);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,sample));
+	command(cmd_redo);
+	assert(doc.anchor == doc.lines[3]+1 && doc.cursor == doc.lines[4]+2);
+	command(cmd_undo);
+	doc.anchor = doc.lines[3];
+	doc.cursor = doc.lines[1];
+	press_modified(VK_UP,FALSE,TRUE,TRUE);
+	assert(!wcscmp(doc.text,L"top\none\r\ntwo\none\r\ntwo\nend"));
+	assert(doc.anchor == doc.lines[3] && doc.cursor == doc.lines[1]);
+	command(cmd_undo);
+	press_modified(VK_DOWN,FALSE,FALSE,TRUE);
+	assert(!wcscmp(doc.text,L"top\nend\r\none\ntwo"));
+	assert(doc.anchor == doc.length && doc.cursor == doc.lines[2]);
+	command(cmd_undo);
+	assert(doc.anchor == doc.lines[3] && doc.cursor == doc.lines[1]);
+	command(cmd_redo);
+	assert(doc.anchor == doc.length && doc.cursor == doc.lines[2]);
+
+	command(cmd_all);
+	const wchar_t repeated[] = L"a\none\ntwo\nb\none\ntwo\nc";
+	edit(repeated,_countof(repeated)-1,0);
+	doc.anchor = doc.lines[1];
+	doc.cursor = line_end(&doc,2);
+	press_ctrl('D',FALSE);
+	assert(caret_count == 2);
+	press_modified(VK_DOWN,FALSE,TRUE,TRUE);
+	assert(!wcscmp(doc.text,L"a\none\ntwo\none\ntwo\nb\none\ntwo\none\ntwo\nc"));
+	assert(carets[0].anchor == doc.lines[3] && carets[0].pos == line_end(&doc,4));
+	assert(carets[1].anchor == doc.lines[8] && carets[1].pos == line_end(&doc,9));
+	command(cmd_undo);
+	press_modified(VK_UP,FALSE,FALSE,TRUE);
+	assert(!wcscmp(doc.text,L"one\ntwo\na\none\ntwo\nb\nc"));
+	assert(carets[0].anchor == 0 && carets[0].pos == line_end(&doc,1));
+	assert(carets[1].anchor == doc.lines[3] && carets[1].pos == line_end(&doc,4));
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	doc.crlf = crlf;
+	puts("Selected line moves and copies, reversed endpoints and multiple selections passed");
+}
+
 static void duplicate_lines(void)
 {
 	BOOL crlf = doc.crlf;
@@ -1345,7 +1457,7 @@ static void hint_tests(void)
 	Edit *undo = doc.undo;
 	unsigned long long revision = doc.revision;
 	int old_top = top, old_left = left;
-	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	press_modified(VK_MENU,FALSE,FALSE,TRUE);
 	wait_for_search();
 	assert(hints_held && hints.count == 10);
 	const wchar_t *labels[] = {L"s_fbo* fbo: ",L"u32 internal_format: ",L"u32 filtering: ",L"b8 wrap: "};
@@ -1356,10 +1468,18 @@ static void hint_tests(void)
 	assert(paint(1400,300));
 	int col = column_of(&doc,argument)+hint_offset(argument);
 	assert(text_position(3,col+2) == argument+2 && text_position(3,col-2) == argument);
+	press_modified(VK_UP,FALSE,FALSE,TRUE);
+	assert(paint(1400,300) && hints_held && hints.count == 10);
+	assert(hints.items[2].row == 2 && hints.items[2].pos == doc.cursor);
+	press_modified(VK_DOWN,FALSE,FALSE,TRUE);
+	assert(paint(1400,300) && hints_held && hints.count == 10);
+	assert(hints.items[2].row == 3 && hints.items[2].pos == argument);
+	command(cmd_undo);
+	command(cmd_undo);
 	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
 	assert(!hints_held && !hints.count && hint_offset(argument) == 0);
 	assert(doc.cursor == argument && doc.anchor == argument+3 && doc.undo == undo);
-	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	press_modified(VK_MENU,FALSE,FALSE,TRUE);
 	wait_for_search();
 	assert(hints.count == 10);
 	SendMessageW(window,WM_CHAR,'Z',0);
@@ -1372,7 +1492,7 @@ static void hint_tests(void)
 	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
 	command(cmd_undo);
 	assert(!wcscmp(usage,doc.text));
-	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	press_modified(VK_MENU,FALSE,FALSE,TRUE);
 	wait_for_search();
 	for (int i = 0; i < 2; ++i) {
 		press_modified(i ? VK_UP : VK_DOWN,FALSE,TRUE,TRUE);
@@ -1390,7 +1510,7 @@ static void hint_tests(void)
 	command(cmd_undo);
 	command(cmd_undo);
 	assert(!wcscmp(usage,doc.text));
-	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	press_modified(VK_MENU,FALSE,FALSE,TRUE);
 	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
 	wait_for_search();
 	assert(!hints.count && !hints_held);
@@ -1404,7 +1524,7 @@ static void hint_tests(void)
 		L"fbo_add_color(";
 	move_caret(&doc,doc.length,FALSE);
 	edit(partial,_countof(partial)-1,0);
-	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	press_modified(VK_MENU,FALSE,FALSE,TRUE);
 	wait_for_search();
 	assert(hints.count == 19);
 	ArgumentHint *extra = hints.items+10;
@@ -1425,7 +1545,7 @@ static void hint_tests(void)
 	const wchar_t replacement[] = L"void fbo_add_color(int a, int b, int c, int d) {}";
 	edit(replacement,_countof(replacement)-1,0);
 	press_ctrl(VK_PRIOR,FALSE);
-	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	press_modified(VK_MENU,FALSE,FALSE,TRUE);
 	wait_for_search();
 	assert(hints.count && !wcscmp(hints.items[0].label,L"int a: "));
 	SendMessageW(window,WM_KILLFOCUS,0,0);
@@ -2120,7 +2240,8 @@ static void python_tests(void)
 		assert(!wcscmp(doc.text,initial));
 		command(cmd_redo);
 		assert(doc.cursor == doc.anchor+1);
-		assert(python_hotkey(VK_F8,0));
+		press_key(VK_F8,FALSE,FALSE);
+		assert(python_job.thread);
 		wait_python();
 		assert(!wcscmp(doc.text,L"first\r\n\U0001F600hi\r\nthere\r\n") && doc.cursor == doc.anchor);
 		unsigned long long rev = doc.revision;
@@ -2134,7 +2255,8 @@ static void python_tests(void)
 		wait_python();
 		assert(doc.revision == rev);
 		write_rules(1,L"\"python_Info\": \"\"\"\ninsert('local')\n\"\"\"");
-		assert(!python_hotkey(VK_F8,0));
+		press_key(VK_F8,FALSE,FALSE);
+		assert(!python_job.thread);
 		expected_detail = L"Run Python from this project";
 		message_reply = IDNO;
 		command(cmd_python);
@@ -2231,7 +2353,7 @@ static LRESULT CALLBACK test_window_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l
 static void system_menu_tests(void)
 {
 	press_palette(TRUE);
-	SendMessageW(window,WM_SYSKEYDOWN,VK_MENU,0);
+	press_modified(VK_MENU,FALSE,FALSE,TRUE);
 	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
 	press_key(VK_DOWN,FALSE,FALSE);
 	assert(palette == action_palette && selected == 1);
@@ -2445,6 +2567,8 @@ static void rendering(void)
 	line_deletion();
 	find_tests();
 	occurrence_cursors();
+	line_move_tests();
+	selected_line_tests();
 	duplicate_lines();
 	multiple_cursors();
 	snippet_tests();

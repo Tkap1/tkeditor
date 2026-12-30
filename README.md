@@ -325,7 +325,8 @@ The left gutter shows line numbers starting at 1, including blank lines. It high
 | Move the active selection to the next occurrence | Ctrl+K |
 | Add cursors to selected line ends | Ctrl+Shift+L |
 | Delete the current line or selected lines without changing the clipboard | Ctrl+X |
-| Duplicate each cursor's line above or below | Alt+Shift+Up / Alt+Shift+Down |
+| Move the current or selected lines up or down | Alt+Up / Alt+Down |
+| Duplicate the current or selected lines above or below | Alt+Shift+Up / Alt+Shift+Down |
 | Cut selection / copy / paste | F1 → Cut / Ctrl+C / Ctrl+V |
 | Move the caret | Arrows, Home, End, Page Up, Page Down |
 | Toggle between the first non-whitespace character and the line start | Home |
@@ -354,7 +355,9 @@ Enter copies the current line's leading tabs and spaces exactly, including mixed
 
 Press Enter between adjacent braces in `{}` to expand the block. The caret lands on a new line indented one extra tab. The closing brace moves to its own line at the original indentation. Undo and redo treat the expansion as one edit.
 
-Alt+Shift+Up and Alt+Shift+Down copy the line at each caret above or below the original. Each caret moves to the copy at the same column, clearing its selection. Multiple carets on one line share a single copy. Function hints stay active until you release Alt. One undo restores all original carets and selections. F1 also offers **Duplicate Line Above** and **Duplicate Line Below**.
+Alt+Up and Alt+Down move the selected lines together by one row. Alt+Shift+Up and Alt+Shift+Down duplicate them above or below. Both commands include partially selected lines and exclude a line if the selection ends at its start. With no selection they use the caret's line. The selection follows the moved block or the new copy, retaining its direction. One undo restores all original carets and selections.
+
+With multiple carets, overlapping line ranges are handled once. Adjacent ranges move together but duplicate separately. When moving, a group at the document boundary stays put while other groups can move. Bookmarks follow moved lines. Function hints stay active until you release Alt. F1 also offers **Move Line Up**, **Move Line Down**, **Duplicate Line Above** and **Duplicate Line Below**.
 
 Ctrl+X deletes every line touched by the selection, including partially selected lines. If the selection ends at the start of a line, that line stays. With no selection, Ctrl+X deletes the caret's line. F1 → Delete Line runs the same command. One undo restores all deleted lines and the original selection. In single-line palette fields, Ctrl+X still cuts the selection.
 

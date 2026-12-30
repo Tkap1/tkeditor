@@ -126,17 +126,33 @@ static void merge_carets(void)
 	sync_primary();
 }
 
-static BOOL edit_carets(Change *changes, int count, int primary)
+static CaretHistory *save_carets(int count)
 {
 	assert(count > 0 && count <= caret_count);
 	// Reserve both snapshots before changing the document, even if the
 	// edit will merge all cursors into one.
 	CaretHistory *saved = malloc(sizeof(*saved)+(caret_count+count)*sizeof(Caret));
-	if (!saved) return FALSE;
+	if (!saved) return NULL;
 	saved->before = caret_count;
 	saved->primary_before = primary_index;
 	memcpy(saved->items,carets,caret_count*sizeof(Caret));
-	if (!replace_many(&doc,changes,count)) {
+	return saved;
+}
+
+static void finish_caret_edit(CaretHistory *saved)
+{
+	merge_carets();
+	saved->after = caret_count;
+	saved->primary_after = primary_index;
+	if (caret_count) memcpy(saved->items+saved->before,carets,caret_count*sizeof(Caret));
+	doc.undo->carets = saved;
+	doc.undo->cursor_after = doc.cursor;
+}
+
+static BOOL edit_carets(Change *changes, int count, int primary)
+{
+	CaretHistory *saved = save_carets(count);
+	if (!saved || !replace_many(&doc,changes,count)) {
 		free(saved);
 		return FALSE;
 	}
@@ -144,13 +160,138 @@ static BOOL edit_carets(Change *changes, int count, int primary)
 	primary_index = primary;
 	for (int i = 0; i < count; ++i)
 		carets[i] = (Caret){changes[i].a,changes[i].a,-1};
-	merge_carets();
-	saved->after = caret_count;
-	saved->primary_after = primary_index;
-	if (caret_count) memcpy(saved->items+saved->before,carets,caret_count*sizeof(Caret));
-	doc.undo->carets = saved;
-	doc.undo->cursor_after = doc.cursor;
+	finish_caret_edit(saved);
 	return TRUE;
+}
+
+static BOOL move_blocks(LineMoves *moves)
+{
+	int start = doc.lines[moves->blocks[0].first];
+	int end = line_end(&doc,moves->blocks[moves->count-1].last);
+	wchar_t *text = malloc((end-start)*sizeof(*text));
+	if (!text) return FALSE;
+	wmemcpy(text,doc.text+start,end-start);
+	for (int i = 0; i < moves->count; ++i) {
+		LineBlock block = moves->blocks[i];
+		int out = doc.lines[block.first];
+		// Rotate line contents, keeping each LF or CRLF at its original row.
+		for (int row = block.first; row <= block.last; ++row) {
+			int source = rotated_row(block,row,-moves->step);
+			int from = doc.lines[source], length = line_end(&doc,source)-from;
+			wmemcpy(text+(out-start),doc.text+from,length);
+			out += length;
+			if (row < block.last) {
+				int eol = line_end(&doc,row), size = doc.lines[row+1]-eol;
+				wmemcpy(text+(out-start),doc.text+eol,size);
+				out += size;
+			}
+		}
+		assert(out == line_end(&doc,block.last));
+	}
+	BOOL ok = replace_range(&doc,start,end,text,end-start);
+	free(text);
+	return ok;
+}
+
+static BOOL duplicate_blocks(const LineMoves *moves)
+{
+	BOOL up = moves->step < 0;
+	int eol = doc.crlf ? 2 : 1;
+	// Insert the block and its separator together without copying the source
+	// into a separate allocation for every selection.
+	Change *changes = malloc(2*moves->count*sizeof(*changes));
+	if (!changes) return FALSE;
+	for (int i = 0; i < moves->count; ++i) {
+		LineBlock block = moves->blocks[i];
+		int a = doc.lines[block.first], b = line_end(&doc,block.last);
+		int pos = up ? a : b;
+		changes[2*i+!up] = (Change){pos,pos,doc.text+a,b-a,0};
+		changes[2*i+up] = (Change){pos,pos,doc.crlf ? L"\r\n" : L"\n",eol,0};
+	}
+	BOOL ok = replace_many(&doc,changes,2*moves->count);
+	free(changes);
+	return ok;
+}
+
+// Store endpoints relative to their lines so mixed line endings and reversed
+// selections survive a move. A negative end includes the last line break.
+typedef struct { int first, last, start, end; } LineSelection;
+
+static void edit_lines(int step, BOOL duplicate)
+{
+	assert(step == -1 || step == 1);
+	int count = max(1,caret_count);
+	Caret single = {doc.anchor,doc.cursor,goal};
+	Caret *list = caret_count ? carets : &single;
+	LineSelection *selections = malloc(count*sizeof(*selections));
+	LineMoves *moves = malloc(sizeof(*moves)+count*sizeof(LineBlock));
+	CaretHistory *saved = NULL;
+	if (!moves || !selections) goto failed;
+	for (int i = 0; i < count; ++i) {
+		LineSelection *s = selections+i;
+		int a = min(list[i].anchor,list[i].pos), b = max(list[i].anchor,list[i].pos);
+		selected_rows(&doc,a,b,&s->first,&s->last);
+		s->start = a-doc.lines[s->first];
+		s->end = b > line_end(&doc,s->last) ? -1 : b-doc.lines[s->last];
+	}
+	moves->step = step;
+	moves->count = 0;
+	int added = 0;
+	for (int i = 0; i < count;) {
+		int first = selections[i].first, last = selections[i].last, j = i+1;
+		// Copies merge overlapping rows only. Moves also group adjacent lines.
+		while (j < count && selections[j].first <= last+!duplicate) {
+			last = max(last,selections[j].last);
+			++j;
+		}
+		int shift = step;
+		if (duplicate) {
+			int size = last-first+1;
+			shift = added+(step > 0 ? size : 0);
+			added += size;
+		} else {
+			if (first+step < 0 || last+step >= doc.count) { i = j; continue; }
+			if (step < 0) --first;
+			else ++last;
+		}
+		moves->blocks[moves->count++] = (LineBlock){first,last};
+		for (; i < j; ++i) {
+			selections[i].first += shift;
+			selections[i].last += shift;
+		}
+	}
+	if (!moves->count) { free(moves); free(selections); return; }
+	if (caret_count && !(saved = save_carets(count))) goto failed;
+	if (!(duplicate ? duplicate_blocks(moves) : move_blocks(moves))) goto failed;
+	if (duplicate) free(moves);
+	else {
+		doc.undo->moves = moves;
+		move_bookmarks(doc.bookmarks,moves,FALSE);
+	}
+	end_snippet();
+	for (int i = 0; i < count; ++i) {
+		LineSelection s = selections[i];
+		int a = doc.lines[s.first]+s.start;
+		int b = s.end >= 0 ? doc.lines[s.last]+s.end :
+			(s.last+1 < doc.count ? doc.lines[s.last+1] : doc.length);
+		list[i] = list[i].anchor > list[i].pos ? (Caret){b,a,-1} : (Caret){a,b,-1};
+	}
+	free(selections);
+	if (saved) finish_caret_edit(saved);
+	else {
+		doc.cursor = doc.undo->cursor_after = single.pos;
+		doc.anchor = single.anchor;
+		doc.undo->anchor_delta = doc.anchor-doc.cursor;
+		goal = -1;
+	}
+	title();
+	reveal();
+	return;
+failed:
+	free(saved);
+	free(selections);
+	free(moves);
+	report(ERROR_OUTOFMEMORY);
 }
 
 static void document_history(BOOL redo)

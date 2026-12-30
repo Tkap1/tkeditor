@@ -19,12 +19,19 @@ typedef struct {
 	Caret items[]; // Before the edit, followed by the merged result.
 } CaretHistory;
 
+typedef struct { int first, last; } LineBlock;
+typedef struct {
+	int count, step;
+	LineBlock blocks[]; // Each block includes the adjacent line being swapped.
+} LineMoves;
+
 struct Edit {
 	Edit *next;
 	int start, removed, added, anchor, cursor, cursor_after;
 	unsigned long long before, after;
 	CaretHistory *carets;
-	BOOL select_after;
+	int anchor_delta;
+	LineMoves *moves;
 	wchar_t data[]; // removed text followed by inserted text
 };
 #ifdef _MSC_VER
@@ -56,6 +63,7 @@ static void clear_history(Edit **head)
 		Edit *e = *head;
 		*head = e->next;
 		free(e->carets);
+		free(e->moves);
 		free(e);
 	}
 }
@@ -293,6 +301,35 @@ static BOOL replace_many(Document *d, Change *changes, int count)
 	return ok;
 }
 
+static int compare_bookmarks(const void *a, const void *b)
+{
+	return ((const Bookmark*)a)->row - ((const Bookmark*)b)->row;
+}
+
+static int rotated_row(LineBlock block, int row, int step)
+{
+	row += step;
+	if (row < block.first) return block.last;
+	if (row > block.last) return block.first;
+	return row;
+}
+
+static void move_bookmarks(Bookmarks marks, const LineMoves *moves, BOOL undo)
+{
+	if (!moves || !marks.count) return;
+	int step = undo ? -moves->step : moves->step;
+	int i = 0;
+	for (int j = 0; j < moves->count; ++j) {
+		LineBlock block = moves->blocks[j];
+		while (i < marks.count && marks.items[i].row < block.first) ++i;
+		while (i < marks.count && marks.items[i].row <= block.last) {
+			Bookmark *mark = marks.items+i++;
+			mark->row = rotated_row(block,mark->row,step);
+		}
+	}
+	if (marks.count > 1) qsort(marks.items,marks.count,sizeof(Bookmark),compare_bookmarks);
+}
+
 static void history(Document *d, BOOL redo)
 {
 	Edit **src = redo ? &d->redo : &d->undo;
@@ -302,8 +339,8 @@ static void history(Document *d, BOOL redo)
 	// Neither array shrinks, so revisiting a previous state cannot allocate.
 	if (redo) {
 		splice(d, e->start, e->start+e->removed, e->data+e->removed, e->added);
-		d->anchor = d->cursor = e->cursor_after;
-		if (e->select_after) d->anchor = e->start;
+		d->cursor = e->cursor_after;
+		d->anchor = d->cursor+e->anchor_delta;
 		d->revision = e->after;
 	} else {
 		splice(d, e->start, e->start+e->added, e->data, e->removed);
@@ -311,6 +348,7 @@ static void history(Document *d, BOOL redo)
 		d->cursor = e->cursor;
 		d->revision = e->before;
 	}
+	move_bookmarks(d->bookmarks,e->moves,!redo);
 	*src = e->next;
 	e->next = *dst;
 	*dst = e;

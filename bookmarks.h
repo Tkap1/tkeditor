@@ -32,11 +32,6 @@ static void refresh_bookmarks(Document *d)
 	}
 }
 
-static int compare_bookmarks(const void *a, const void *b)
-{
-	return ((const Bookmark*)a)->row - ((const Bookmark*)b)->row;
-}
-
 static void attach_bookmarks(Document *d, Bookmarks marks)
 {
 	assert(!d->bookmarks.items);

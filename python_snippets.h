@@ -226,7 +226,7 @@ static void finish_python(void)
 			edit(data,python_job.length,0);
 			if (python_job.kind == 2 && doc.revision != before) {
 				doc.anchor = doc.cursor-python_job.length;
-				doc.undo->select_after = TRUE;
+				doc.undo->anchor_delta = doc.anchor-doc.cursor;
 			}
 		}
 	}
