@@ -4,7 +4,7 @@
 
 A tabbed Windows text editor written in C17. It uses Win32 for the window, dialogs, clipboard and input, and Direct3D 11 for rendering.
 
-This is programmed entirely by GPT Astra 6.3 (under very small direction, check **[AGENTS.md](https://github.com/Tkap1/tkeditor/raw/refs/heads/main/AGENTS.md)**).
+This is programmed entirely by GPT Astra 6.3 (with very minimal direction given, check **[AGENTS.md](https://github.com/Tkap1/tkeditor/raw/refs/heads/main/AGENTS.md)**).
 
 All the design (except for a few visual things) is done by me.
 
