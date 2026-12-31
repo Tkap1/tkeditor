@@ -17,7 +17,7 @@ indentation_display_size: 2;
 scroll_offset: 0.5;
 
 cursor_smoothness: 0.0625;
-cursor_trail_duration: 0.2;
+cursor_trail_duration: 0.1;
 scroll_smoothness: 0.0625;
 
 # Run only on trusted selections. eval executes Python expressions.
