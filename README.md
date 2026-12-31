@@ -179,6 +179,8 @@ In this example the document caret takes half a second to reach its new position
 
 Document and dialog cursors share the same four-pixel width, color, blinking, and movement. When `cursor_smoothness` is greater than zero, each moving caret leaves a trail that fades over `cursor_trail_duration` seconds (default 0.2). Set `cursor_trail_duration: 0;` to disable the trail while keeping smooth movement. The trail rounds bends between sampled positions and covers the full caret height during vertical movement. Adjacent sections share edges through turns, and the shader antialiases the outline while keeping text pixel-aligned. The trail stays connected during large jumps such as Page Down. Scrolling alone creates no trail.
 
+Typing past the right edge keeps the trail moving with the text in both documents and single-line inputs. The editor tracks caret positions in document columns and applies the horizontal scroll offset when drawing.
+
 ### Text colors
 
 These are the default document colors. Values use `0xRRGGBB` and reload when you save the settings file. Omit a local setting to inherit the global value or use `null` to restore the built-in default.
@@ -201,7 +203,9 @@ extend_comments: true;
 
 By default, the editor draws a space and a row of hyphens after a comment that ends the line, up to the right edge of the editor or search preview. These marks use the comment color and never enter the document, selection, clipboard, or saved file. Set `extend_comments: false;` to hide them.
 
-The editor recognizes single and double quotes and backslash escapes. Comment markers inside quotes stay part of the string, and quotes inside comments stay part of the comment. The editor uses the filename of each open or previewed file and updates the syntax after Save As.
+In `.txt` files, the editor skips string and comment detection, including visual comment extensions. Apostrophes and URLs stay plain unless a regex rule colors them. Toggle Line Comment still adds and removes `//`.
+
+For other files, the editor recognizes single and double quotes and backslash escapes. Comment markers inside quotes stay part of the string, and quotes inside comments stay part of the comment. The editor uses the filename of each open or previewed file and updates the syntax after Save As.
 
 | Files | Line comments | Block comments |
 | --- | --- | --- |
@@ -492,6 +496,8 @@ The main window suppresses the Windows system menu, including Alt followed by Do
 
 Ctrl shortcuts run without inserting control characters. Ctrl+I and Ctrl+M no longer act as Tab or Enter in the document, snippet fields or dialogs. Ctrl+Alt remains available for AltGr text input.
 
+Line numbers default to `show_line_numbers: true;`. Set `show_line_numbers: false;` in the global or local `.tkeditor` file to hide them in the editor and search previews. A narrow margin remains for bookmarks. Changes take effect on save.
+
 The left gutter shows line numbers starting at 1, including blank lines. It highlights the caret's line, stays fixed during horizontal scrolling and widens as the document grows.
 
 ### Multiple cursors
@@ -540,6 +546,8 @@ With unsaved edits, the editor keeps your buffer and checks again when you save.
 - When text without a byte order mark fails UTF-8 validation, the editor tries Windows-1252. It preserves that encoding on save and asks before switching to UTF-8 if an edit contains characters Windows-1252 cannot represent. Global Search and Go to Symbol use the same decoding rules.
 - Malformed UTF-8 with a UTF-8 byte order mark, embedded NULs and standalone carriage returns are rejected. The document limit is 67,108,864 UTF-16 code units. Paths use Win32 MAX_PATH buffers and must leave room for a temporary suffix.
 - Saving writes and flushes a sibling temporary file and renames it over the destination. This requires directory write access. Replacement can change file metadata and break hard links.
+- Background searches can finish reading the old file while a save replaces it. If Windows blocks replacement, tkeditor retries after 5, 10, 20, 40 and 80 ms, checking for external changes before each attempt. If the lock persists, your edits stay unsaved. Close the program holding the file and retry, or use Save As to save a copy.
+- Directory watchers can block renames even when the file itself is free. On a sharing violation, tkeditor tries an exclusive write using Transactional NTFS (TxF). It checks the file version again and commits only after writing, trimming any old trailing bytes and flushing successfully. A failed write rolls back. This fallback requires transaction support and excludes hard-linked files and reparse points. If saving still fails, use Save As in another directory.
 - Text uses one fixed-width cell per Unicode code point with a configurable width for tabs. The editor keeps CRLF and surrogate pairs together. Complex shaping, grapheme clusters, bidirectional layout and word wrap are outside this version. Some characters may be clipped or unavailable in the font.
 
 ## Implementation

@@ -1,5 +1,7 @@
 #pragma once
 #include "document.h"
+#include <ktmw32.h>
+#pragma comment(lib, "ktmw32.lib")
 
 typedef BY_HANDLE_FILE_INFORMATION FileVersion;
 
@@ -19,6 +21,7 @@ static CommentStyle comment_style(const wchar_t *path)
 		!_wcsicmp(name,L"Dockerfile") || !_wcsicmp(name,L".gitignore")) return hash_comments;
 	const wchar_t *ext = wcsrchr(name,'.');
 	if (!ext) return slash_comments;
+	if (!_wcsicmp(ext,L".txt")) return plain_text;
 	if (!_wcsicmp(ext,L".sql")) return sql_comments;
 	if (!_wcsicmp(ext,L".lua") || !_wcsicmp(ext,L".hs")) return dash_comments;
 	for (int i = 0; i < (int)_countof(hash); ++i)
@@ -28,7 +31,7 @@ static CommentStyle comment_style(const wchar_t *path)
 
 static const wchar_t *line_comment_marker(CommentStyle style)
 {
-	return style == slash_comments ? L"//" : style == hash_comments ? L"#" : L"--";
+	return style == hash_comments ? L"#" : style == dash_comments || style == sql_comments ? L"--" : L"//";
 }
 
 static BOOL same_version(const FileVersion *a, const FileVersion *b)
@@ -52,7 +55,8 @@ static DWORD file_version(const wchar_t *path, FileVersion *version)
 // Capture the version from the same handle as the text, even if the path is replaced later.
 static DWORD load_version(Document *d, const wchar_t *path, FileVersion *version)
 {
-	HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	// Background searches can finish reading the old file while a save replaces it.
+	HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
 	if (f == INVALID_HANDLE_VALUE) return GetLastError();
 	LARGE_INTEGER size;
 	DWORD error = ERROR_SUCCESS, got;
@@ -126,6 +130,41 @@ static DWORD load_file(Document *d, const wchar_t *path)
 	return load_version(d, path, NULL);
 }
 
+static DWORD write_bytes(HANDLE f, const void *bytes, DWORD size, BOOL shorten)
+{
+	DWORD written;
+	if (!WriteFile(f, bytes, size, &written, NULL)) return GetLastError();
+	if (written != size) return ERROR_WRITE_FAULT;
+	if (shorten && !SetEndOfFile(f)) return GetLastError();
+	return FlushFileBuffers(f) ? 0 : GetLastError();
+}
+
+// A directory watcher can block renames while allowing file writes. Use a
+// transaction so a failed write or truncation never publishes partial text.
+static DWORD write_transacted(const wchar_t *path, const void *bytes, DWORD size,
+	const FileVersion *expected, FileVersion *saved)
+{
+	HANDLE tx = CreateTransaction(NULL,NULL,0,0,0,0,NULL);
+	if (tx == INVALID_HANDLE_VALUE) return GetLastError();
+	HANDLE f = CreateFileTransactedW(path, GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, NULL,
+		expected ? OPEN_EXISTING : CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, NULL, tx, NULL, NULL);
+	DWORD error = 0;
+	if (f == INVALID_HANDLE_VALUE) error = GetLastError();
+	else {
+		FileVersion current;
+		if (!GetFileInformationByHandle(f,&current)) error = GetLastError();
+		else if (expected && !same_version(expected,&current)) error = ERROR_REVISION_MISMATCH;
+		else if (current.nNumberOfLinks != 1 || (current.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+			error = ERROR_ACCESS_DENIED;
+		else error = write_bytes(f,bytes,size,current.nFileSizeHigh || current.nFileSizeLow > size);
+		CloseHandle(f);
+	}
+	if (!error && !CommitTransaction(tx)) error = GetLastError();
+	if (error) RollbackTransaction(tx);
+	CloseHandle(tx);
+	return error ? error : file_version(path,saved);
+}
+
 static DWORD write_version(const wchar_t *path, const void *bytes, DWORD size,
 	const FileVersion *expected, FileVersion *saved)
 {
@@ -134,23 +173,30 @@ static DWORD write_version(const wchar_t *path, const void *bytes, DWORD size,
 	swprintf_s(temp, _countof(temp), L"%s.%08lx.tmp", path, GetCurrentProcessId());
 	HANDLE f = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (f == INVALID_HANDLE_VALUE) return GetLastError();
-	DWORD error = ERROR_SUCCESS;
-	DWORD written;
-	if (!WriteFile(f, bytes, size, &written, NULL)) error = GetLastError();
-	else if (written != size) error = ERROR_WRITE_FAULT;
-	else if (!FlushFileBuffers(f)) error = GetLastError();
+	DWORD error = write_bytes(f,bytes,size,FALSE);
 	CloseHandle(f);
 	FileVersion written_version = {0}, current;
 	if (!error) error = file_version(temp, &written_version);
-	// Recheck after encoding and flushing, immediately before replacing the destination.
-	if (!error && expected) {
-		error = file_version(path, &current);
-		if (!error && !same_version(expected, &current)) error = ERROR_REVISION_MISMATCH;
-	}
 	DWORD flags = MOVEFILE_WRITE_THROUGH;
 	if (expected) flags |= MOVEFILE_REPLACE_EXISTING;
-	if (!error && !MoveFileExW(temp, path, flags))
+	for (DWORD delay = 5; !error; delay *= 2) {
+		// Another writer may have changed the destination during a retry.
+		if (expected) {
+			error = file_version(path, &current);
+			if (error) break;
+			if (!same_version(expected, &current)) { error = ERROR_REVISION_MISMATCH; break; }
+		}
+		if (MoveFileExW(temp, path, flags)) break;
 		error = GetLastError();
+		if (error == ERROR_SHARING_VIOLATION) {
+			error = write_transacted(path,bytes,size,expected,&written_version);
+			if (!error) { DeleteFileW(temp); break; }
+		}
+		if (delay > 80 || (error != ERROR_SHARING_VIOLATION &&
+			error != ERROR_LOCK_VIOLATION && error != ERROR_ACCESS_DENIED)) break;
+		Sleep(delay);
+		error = ERROR_SUCCESS;
+	}
 	if (error) DeleteFileW(temp);
 	else *saved = written_version;
 	return error;

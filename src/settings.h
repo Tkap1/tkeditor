@@ -52,6 +52,13 @@ typedef struct {
 	wchar_t message[224];
 } InheritedConflict;
 
+typedef enum { setting_inherit, setting_on, setting_off } BoolSetting;
+
+static BOOL enabled_setting(BoolSetting global, BoolSetting local)
+{
+	return (local ? local : global) != setting_off;
+}
+
 typedef struct {
 	wchar_t file[MAX_PATH];
 	FILETIME modified;
@@ -62,7 +69,7 @@ typedef struct {
 	InheritedConflict *inherited;
 	int inherited_count;
 	int error_line, count, indentation_display_size;
-	enum { inherit_extension, extension_on, extension_off } extend_comments;
+	BoolSetting extend_comments, show_line_numbers;
 	NumberSetting scroll_offset, cursor_smoothness, cursor_trail_duration, scroll_smoothness;
 	ColorRule *rules;
 	ColorSettings colors;
@@ -99,6 +106,7 @@ static BOOL overridden_snippet(int layer, int index)
 
 static BOOL shared_settings;
 static BOOL extend_comments = TRUE;
+static BOOL show_line_numbers = TRUE;
 static UINT *line_colors;
 static int color_capacity;
 
@@ -181,7 +189,7 @@ static void free_rules(Settings *s)
 	s->swap_count = 0;
 	s->keys = (Keymap){0};
 	s->indentation_display_size = 0;
-	s->extend_comments = inherit_extension;
+	s->extend_comments = s->show_line_numbers = setting_inherit;
 	s->scroll_offset = s->cursor_smoothness = s->cursor_trail_duration = s->scroll_smoothness = (NumberSetting){0};
 }
 
@@ -274,9 +282,12 @@ static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 		return parse_color(p,&color->value);
 	}
 	p = spaces(p);
-	if (!wcscmp(key,L"extend_comments")) {
-		if (!wcsncmp(p,L"true",4)) { s->extend_comments = extension_on; p += 4; }
-		else if (!wcsncmp(p,L"false",5)) { s->extend_comments = extension_off; p += 5; }
+	BoolSetting *toggle = NULL;
+	if (!wcscmp(key,L"extend_comments")) toggle = &s->extend_comments;
+	else if (!wcscmp(key,L"show_line_numbers")) toggle = &s->show_line_numbers;
+	if (toggle) {
+		if (!wcsncmp(p,L"true",4)) { *toggle = setting_on; p += 4; }
+		else if (!wcsncmp(p,L"false",5)) { *toggle = setting_off; p += 5; }
 		else return FALSE;
 		p = spaces(p);
 		return *p == ';' && !*spaces(p+1);
@@ -549,6 +560,7 @@ static void apply_settings(Settings *s, Settings *next)
 	s->cursor_trail_duration = next->cursor_trail_duration;
 	s->scroll_smoothness = next->scroll_smoothness;
 	s->extend_comments = next->extend_comments;
+	s->show_line_numbers = next->show_line_numbers;
 	s->snippets = next->snippets;
 	s->snippet_count = next->snippet_count;
 }
@@ -696,6 +708,10 @@ static const UINT *highlight_line(Document *d, int row, int start, int columns, 
 	if (extension) *extension = CLR_INVALID;
 	TextColor string = settings[1].colors.string.set ? settings[1].colors.string : settings[0].colors.string;
 	TextColor comment = settings[1].colors.comment.set ? settings[1].colors.comment : settings[0].colors.comment;
+	if (d->comments == plain_text) {
+		string.set = comment.set = FALSE;
+		extension = NULL;
+	}
 	if (string.value == CLR_INVALID) string.value = foreground_color;
 	if (comment.value == CLR_INVALID) comment.value = foreground_color;
 	const wchar_t *text = d->text+d->lines[row];

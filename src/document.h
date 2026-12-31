@@ -38,7 +38,7 @@ struct Edit {
 #pragma warning(pop)
 #endif
 
-typedef enum { slash_comments, hash_comments, dash_comments, sql_comments } CommentStyle;
+typedef enum { slash_comments, hash_comments, dash_comments, sql_comments, plain_text } CommentStyle;
 
 typedef struct { int row; unsigned long long fingerprint; } Bookmark;
 typedef struct { Bookmark *items; int count; } Bookmarks;

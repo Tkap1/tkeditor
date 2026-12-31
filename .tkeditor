@@ -4,6 +4,8 @@ foreground_color: 0xE0E5ED;
 background_color: 0x13161C;
 cursor_color: 0x76D8E8;
 
+show_line_numbers: true;
+
 # One ICU regular expression per line. Later matches override earlier ones.
 # Use null to restore the default text color.
 string: 0xCE9178;

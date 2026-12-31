@@ -43,6 +43,27 @@ static int test_message(const wchar_t *message)
 	return message_reply;
 }
 #define MessageBoxW(owner, message, caption, flags) test_message(message)
+// Release a real reader after the first failed rename, independent of thread timing.
+static HANDLE transient_reader;
+static BOOL test_move(const wchar_t *from, const wchar_t *to, DWORD flags)
+{
+	BOOL ok = MoveFileExW(from,to,flags);
+	if (transient_reader) {
+		DWORD error = GetLastError();
+		assert(!ok && CloseHandle(transient_reader));
+		transient_reader = NULL;
+		SetLastError(error);
+	}
+	return ok;
+}
+#define MoveFileExW test_move
+static int short_write_countdown;
+static BOOL test_write(HANDLE file, const void *data, DWORD size, DWORD *written, OVERLAPPED *overlapped)
+{
+	if (short_write_countdown && !--short_write_countdown) size /= 2;
+	return WriteFile(file,data,size,written,overlapped);
+}
+#define WriteFile test_write
 #include "tkeditor.c"
 
 static void editing(void)
@@ -207,6 +228,21 @@ static void file_io(void)
 {
 	wchar_t name[MAX_PATH];
 	assert(GetTempFileNameW(L"build", L"edt", 0, name));
+	HANDLE watch = CreateFileW(L"build", GENERIC_READ, FILE_SHARE_READ,
+		NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	assert(watch != INVALID_HANDLE_VALUE);
+	FileVersion version, saved;
+	assert(!file_version(name,&version));
+	assert(!write_version(name,"edit",4,&version,&saved));
+	expect_bytes(name,"edit",4);
+	assert(!file_version(name,&version) && same_version(&version,&saved));
+	assert(!write_version(name,"x",1,&version,&saved));
+	expect_bytes(name,"x",1);
+	assert(write_transacted(name,"bad",3,&version,&saved) == ERROR_REVISION_MISMATCH);
+	expect_bytes(name,"x",1);
+	assert(DeleteFileW(name));
+	assert(!write_version(name,"",0,NULL,&saved));
+	assert(CloseHandle(watch));
 	Document d;
 	assert(init_document(&d, NULL, 0));
 	assert(!load_file(&d, name) && !d.length);
@@ -223,7 +259,15 @@ static void file_io(void)
 	CloseHandle(lock);
 	const char locked[] = "\xef\xbb\xbf" "Espa\xc3\xb1" "a\n\xe6\xb0\xb4\r\n\xf0\x9f\x98\x80";
 	expect_bytes(name,locked,sizeof(locked)-1);
+	transient_reader = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	assert(transient_reader != INVALID_HANDLE_VALUE);
+	assert(!save_file(&d,name) && !transient_reader && d.saved == d.revision);
+	assert(!load_file(&d,name) && d.text[0] == L'x' && !wcscmp(sample,d.text+1));
+	assert(replace_range(&d,0,1,L"",0) && !save_file(&d,name));
+	lock = CreateFileW(name, DELETE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	assert(lock != INVALID_HANDLE_VALUE);
 	assert(!load_file(&d, name) && !wcscmp(sample, d.text));
+	CloseHandle(lock);
 	FILE *f;
 	assert(!_wfopen_s(&f, name, L"wb"));
 	fputs("\xef\xbb\xbf", f);
@@ -977,6 +1021,12 @@ static void line_comment_tests(void)
 	assert(doc.anchor == doc.lines[2] && doc.cursor == 7);
 	press_ctrl(VK_OEM_2,FALSE);
 	assert(!wcscmp(doc.text,sample) && doc.cursor == 4);
+
+	doc.comments = comment_style(L"notes.txt");
+	command(cmd_toggle_comment);
+	assert(!wcscmp(doc.text,L"\t  // foo\r\n  // // bar\nlast"));
+	command(cmd_toggle_comment);
+	assert(!wcscmp(doc.text,sample));
 
 	doc.comments = comment_style(L"main.py");
 	command(cmd_all);
@@ -2554,7 +2604,7 @@ static void syntax_colors(void)
 	assert(comment_style(L"src.py/unknown.xyz") == slash_comments);
 	assert(comment_style(L"src.py/unknown") == slash_comments);
 	assert(comment_style(L".tkeditor") == hash_comments);
-	assert(comment_style(L"settings.txt") == slash_comments);
+	assert(comment_style(L"settings.txt") == plain_text);
 	assert(comment_style(L"build.sh") == hash_comments);
 	assert(comment_style(L"config.YML") == hash_comments);
 	assert(comment_style(L"test.lua") == dash_comments);
@@ -2569,6 +2619,18 @@ static void syntax_colors(void)
 	colors = highlight_line(&sample,1,0,30,NULL);
 	assert(colors[1] == orange && colors[4] == default_ink && colors[9] == green && colors[11] == green);
 	assert(!load_file(&sample,name) && sample.comments == hash_comments);
+	assert(DeleteFileW(name));
+	swprintf_s(name,MAX_PATH,L"build\\syntax-%lu.TxT",GetCurrentProcessId());
+	const wchar_t notes[] = L"I'm a frog\nhttps://meshy.ai/\n/* \"return\" */";
+	assert(replace_range(&sample,0,sample.length,notes,_countof(notes)-1));
+	assert(!save_version(&sample,name,NULL,&saved) && sample.comments == plain_text);
+	assert(highlight_line(&sample,0,0,30,NULL)[2] == default_ink);
+	assert(!load_file(&sample,name) && sample.comments == plain_text);
+	UINT ink;
+	colors = highlight_line(&sample,1,0,30,&ink);
+	assert(colors[8] == default_ink && ink == CLR_INVALID);
+	colors = highlight_line(&sample,2,0,30,&ink);
+	assert(colors[0] == default_ink && colors[4] == red && ink == CLR_INVALID && !sample.scanned_lines);
 	assert(DeleteFileW(name));
 	sample.comments = comment_style(L"query.sql");
 	assert(replace_range(&sample,0,sample.length,L"'--' -- return",14));
@@ -2851,7 +2913,8 @@ static void color_settings(void)
 	assert(settings[0].colors.foreground.set && foreground_color == default_ink);
 	assert(settings[0].colors.background.set && background_color == default_background);
 	assert(settings[0].colors.cursor.set && cursor_color == default_cursor);
-	assert(settings[0].extend_comments == extension_on && extend_comments);
+	assert(settings[0].extend_comments == setting_on && extend_comments);
+	assert(settings[0].show_line_numbers == setting_on && show_line_numbers);
 	assert(settings[0].cursor_trail_duration.set && cursor_trail_duration == 0.2);
 	assert(!ui.mask && ui.panel == RGB(38,41,46) && ui.input == RGB(56,60,67));
 	assert(ui.text == RGB(235,239,245) && ui.muted == RGB(162,174,189));
@@ -2866,6 +2929,19 @@ static void color_settings(void)
 	quick_swap_tests();
 	syntax_colors();
 	comment_extensions();
+	int origin = text_origin(), columns = visible_columns();
+	write_rules(0,L"show_line_numbers: false;");
+	assert(!show_line_numbers && extend_comments && text_origin() < origin);
+	assert(!line_number_cells(1000) && visible_columns() > columns && paint(400,200));
+	write_rules(1,L"show_line_numbers: true;");
+	assert(show_line_numbers && text_origin() == origin);
+	write_rules(1,L"show_line_numbers: maybe;");
+	assert(settings[1].error_line == 1 && show_line_numbers);
+	assert(DeleteFileW(settings[1].file));
+	check_settings();
+	assert(!show_line_numbers);
+	write_rules(0,L"");
+	assert(show_line_numbers && visible_columns() == columns);
 	editor_color_tests();
 	Document sample;
 	assert(init_document(&sample,L"return break return",19));
@@ -3108,6 +3184,14 @@ static void external_edits(void)
 	SendMessageW(window, WM_TIMER, 2, 0);
 	assert(!wcscmp(doc.text,L"a\nthree") && doc.anchor == 2 && doc.cursor == 4);
 	edit(L"X", 1, 0);
+	HANDLE watch = CreateFileW(L"build", GENERIC_READ, FILE_SHARE_READ, NULL,
+		OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	assert(watch != INVALID_HANDLE_VALUE);
+	short_write_countdown = 2; // Temporary file succeeds, transactional write is short.
+	expected_detail = L"";
+	press_ctrl('S',FALSE);
+	assert(!short_write_countdown && !expected_detail && doc.saved != doc.revision);
+	expect_bytes(name,"a\nthree",7);
 	assert(replace_range(&other, 2, 7, L"seven", 5));
 	assert(!save_file(&other, name));
 	FileVersion saved;
@@ -3125,6 +3209,7 @@ static void external_edits(void)
 	press_ctrl('S', FALSE);
 	assert(!expected_message && doc.saved == doc.revision);
 	assert(!load_file(&other, name) && !wcscmp(other.text,L"a\nXree"));
+	assert(CloseHandle(watch));
 	check_document();
 	assert(doc.undo && !wcscmp(doc.text, other.text));
 	edit(L"Y", 1, 0);
@@ -3332,6 +3417,12 @@ static void frame_loop_tests(void)
 	cursor_trail_duration = 0.2;
 	show_palette(line_palette);
 	assert(paint(400,200) && !animating && !query_motion.trail_count && query_motion.x.target == 0);
+	show_palette(action_palette);
+	for (int i = palette_layout().cells; i > 0; --i) type_query(L"x");
+	assert(paint(400,200) && query_left > 0);
+	type_query(L"x");
+	assert(paint(400,200) && query_motion.x.target == query.cursor && query_motion.trail_count);
+	show_palette(line_palette);
 	cursor_smoothness = 0;
 	type_query(L"1");
 	assert(paint(400,200) && !animating && query_motion.x.from == 1 && query_motion.x.target == 1);
@@ -3363,6 +3454,20 @@ static void frame_loop_tests(void)
 	paint_moving_carets(1.76,0,50,30,FALSE,&moving);
 	assert(!moving && !cursor_motion->trail_count);
 	cursor_trail_duration = 0.2;
+	// Typing at the right edge moves the document and caret by the same amount.
+	int columns = visible_columns();
+	for (int i = 1; i < columns; ++i) SendMessageW(window,WM_CHAR,'x',0);
+	assert(left == 1 && doc.cursor == columns);
+	paint_moving_carets(2,0,50,columns,TRUE,&moving);
+	SendMessageW(window,WM_CHAR,'y',0);
+	assert(left == 2);
+	paint_moving_carets(2.01,0,50,columns,FALSE,&moving);
+	assert(moving && cursor_motion->trail_count == 1);
+	paint_moving_carets(2.06,0,50,columns,FALSE,&moving);
+	assert(cursor_motion->trail_count == 2 && fabs(cursor_motion->trail[0].x-columns-0.5) < 0.001);
+	command(cmd_all);
+	edit(L"M",1,0);
+	paint_moving_carets(3,0,50,columns,TRUE,&moving);
 	flush_batch();
 	assert(PostMessageW(window,WM_KEYDOWN,VK_LEFT,0));
 	assert(SetTimer(window,6,350,stop_test_loop));
@@ -3481,15 +3586,16 @@ static void rendering(void)
 	foreground_color = old_fg;
 	destroy_document(&glyph);
 	draw_smooth_rect(300.25,120.5,2,gpu.ch,RGB(255,255,255),255);
-	CaretMotion trail = {.trail_count = 1, .trail = {{6,3,0.84}}};
-	paint_cursor_trail(&trail,(TrailPoint){0,3,1},1,tab_height()+pad-gpu.ch,240);
+	// With 100 columns scrolled away, columns 100..106 must draw in cells 0..6.
+	CaretMotion trail = {.trail_count = 1, .trail = {{106,3,0.84}}};
+	paint_cursor_trail(&trail,(TrailPoint){100,3,1},1,tab_height()+pad-gpu.ch,240,100,30);
 	// A page-sized jump with no intermediate samples and the view scrolled by 10 rows.
 	trail.trail[0] = (TrailPoint){0,8,0.9};
-	paint_cursor_trail(&trail,(TrailPoint){0,22,1},1,tab_height()+pad-10*gpu.ch,360);
+	paint_cursor_trail(&trail,(TrailPoint){0,22,1},1,tab_height()+pad-10*gpu.ch,360,0,30);
 	// Check the full height of the trail tip in both vertical directions.
 	for (int direction = -1; direction <= 1; direction += 2) {
 		trail.trail[0] = (TrailPoint){0,2+direction,0.9};
-		paint_cursor_trail(&trail,(TrailPoint){0,2,1},1,tab_height()+pad,330+direction*10);
+		paint_cursor_trail(&trail,(TrailPoint){0,2,1},1,tab_height()+pad,330+direction*10,0,30);
 	}
 	// A 3:4 diagonal split at (125.5,145.5), with a five-pixel half width.
 	TrailSection a = {85.5,115.5,-3,4,1}, b = {125.5,145.5,-3,4,1}, c = {165.5,175.5,-3,4,1};

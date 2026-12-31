@@ -530,8 +530,7 @@ static void paint_search(Layout p, int x)
 	Document *d = preview;
 	int pos = hit_position(d,hit);
 	if (pos < 0) { label(x,y,L"Preview unavailable",p.cells,muted,NULL); return; }
-	int gutter = 3;
-	for (int n = d->count; n >= 100; n /= 10) ++gutter;
+	int gutter = line_number_cells(d->count);
 	int width = p.cells-gutter;
 	if (width < 1) return;
 	int scroll = max(0,column_of(d,pos)-width/3);
@@ -540,9 +539,11 @@ static void paint_search(Layout p, int x)
 		if (row < 0 || row >= d->count) continue;
 		int line_y = y+i*ch;
 		if (row == hit.row) draw_quad(p.x+pad,line_y,p.w-2*pad,ch,tint_background(RGB(94,142,188),20),0);
-		wchar_t number[16];
-		swprintf_s(number,_countof(number),L"%*d",gutter-1,row+1);
-		label(x,line_y,number,gutter,row == hit.row ? accent : muted,NULL);
+		if (gutter) {
+			wchar_t number[16];
+			swprintf_s(number,_countof(number),L"%*d",gutter-1,row+1);
+			label(x,line_y,number,gutter,row == hit.row ? accent : muted,NULL);
+		}
 		int origin = x+gutter*cw;
 		paint_line(d,row,origin,line_y,scroll,width-1,pos,pos+hit.length);
 		if (row == hit.row && !hit.length)
@@ -615,8 +616,8 @@ static void paint_input(Layout p, Document *d, const wchar_t *hint, int y, doubl
 	if (a < b) draw_quad(x+a*gpu.cw,y,(b-a)*gpu.cw,gpu.ch,ui.selection,0);
 	label(x,y,d->length ? d->text+start : hint,p.cells,d->length ? ui.text : ui.muted,NULL);
 	if (!active) return;
-	paint_cursor(&query_motion,col,0,x,y,p.cells-1,now,
-		reset_query_motion || !cursor_smoothness || query_motion.x.target >= p.cells,GetFocus() == window,moving);
+	paint_cursor(&query_motion,col+offset,0,x,y,offset,p.cells-1,now,
+		reset_query_motion || !cursor_smoothness,GetFocus() == window,moving);
 	reset_query_motion = FALSE;
 }
 

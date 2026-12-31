@@ -69,11 +69,18 @@ static void reset_blink(void)
 	redraw();
 }
 
+static int line_number_cells(int count)
+{
+	if (!show_line_numbers) return 0;
+	int cells = 3; // Two digits and a gap.
+	for (; count >= 100; count /= 10) ++cells;
+	return cells;
+}
+
 static int text_origin(void)
 {
-	int digits = 2;
-	for (int n = doc.count; n >= 100; n /= 10) ++digits;
-	return 4*pad + digits*gpu.cw;
+	int cells = line_number_cells(doc.count);
+	return cells ? 4*pad + (cells-1)*gpu.cw : 3*pad;
 }
 
 static int visible_columns(void)
@@ -158,8 +165,8 @@ static void check_settings(void)
 	foreground_color = color_setting(g->foreground,l->foreground,default_ink);
 	background_color = color_setting(g->background,l->background,default_background);
 	cursor_color = color_setting(g->cursor,l->cursor,default_cursor);
-	extend_comments = (settings[1].extend_comments ? settings[1].extend_comments :
-		settings[0].extend_comments) != extension_off;
+	extend_comments = enabled_setting(settings[0].extend_comments,settings[1].extend_comments);
+	BOOL numbers = enabled_setting(settings[0].show_line_numbers,settings[1].show_line_numbers);
 	selection_color = tint_background(RGB(71,130,200),50);
 	refresh_dialog_colors();
 	double offset = number_setting(settings[0].scroll_offset,settings[1].scroll_offset,0);
@@ -174,7 +181,8 @@ static void check_settings(void)
 	int width = settings[1].indentation_display_size;
 	if (!width) width = settings[0].indentation_display_size;
 	if (!width) width = default_tab_width;
-	if (width != tab_width) {
+	if (width != tab_width || numbers != show_line_numbers) {
+		show_line_numbers = numbers;
 		tab_width = width;
 		goal = -1;
 		int col = column_of(&doc, doc.cursor);
@@ -337,7 +345,7 @@ static void paint_cursor_point(double column, double y, int origin, int columns,
 }
 
 static void paint_cursor(CaretMotion *m, int column, int row, int origin, double baseline,
-	int columns, double now, BOOL reset, BOOL visible, BOOL *moving);
+	int offset, int columns, double now, BOOL reset, BOOL visible, BOOL *moving);
 
 #include "palette.h"
 
@@ -451,17 +459,21 @@ static void draw_trail(TrailSection *points, int count, int capacity)
 	}
 }
 
-static void paint_cursor_trail(CaretMotion *m, TrailPoint head, double now, double baseline, int origin)
+static void paint_cursor_trail(CaretMotion *m, TrailPoint head, double now, double baseline,
+	int origin, int offset, int columns)
 {
 	const double lifetime = cursor_trail_duration;
 	assert(lifetime > 0);
 	double fade = 1-(now-head.time)/lifetime;
 	TrailSection points[4*(_countof(m->trail)+1)];
+	// Keep samples in document columns. Clip their projected positions to the text area.
+	head.x = max(0,min(columns,head.x-offset));
 	points[0] = (TrailSection){origin+head.x*gpu.cw+caret_width*0.5,baseline+(head.row+0.5)*gpu.ch,0,0,fade};
 	int count = 1;
 	for (int i = 0; i < m->trail_count; ++i) {
 		if (fade <= 0) { m->trail_count = i; break; }
 		TrailPoint tail = m->trail[i];
+		tail.x = max(0,min(columns,tail.x-offset));
 		double next = 1-(now-tail.time)/lifetime;
 		double dx = (tail.x-head.x)*gpu.cw, dy = (tail.row-head.row)*gpu.ch;
 		if (next < 0) {
@@ -480,7 +492,7 @@ static void paint_cursor_trail(CaretMotion *m, TrailPoint head, double now, doub
 }
 
 static void paint_cursor(CaretMotion *m, int column, int row, int origin, double baseline,
-	int columns, double now, BOOL reset, BOOL visible, BOOL *moving)
+	int offset, int columns, double now, BOOL reset, BOOL visible, BOOL *moving)
 {
 	BOOL traveling = FALSE;
 	double x = interpolate(&m->x,column,now,cursor_smoothness,reset,&traveling);
@@ -500,10 +512,10 @@ static void paint_cursor(CaretMotion *m, int column, int row, int origin, double
 		++m->trail_count;
 	}
 	if (m->trail_count) {
-		paint_cursor_trail(m,traveling ? head : m->trail[0],now,baseline,origin);
+		paint_cursor_trail(m,traveling ? head : m->trail[0],now,baseline,origin,offset,columns);
 		if (m->trail_count) *moving = TRUE;
 	}
-	paint_cursor_point(x,baseline+line*gpu.ch,origin,columns,traveling || m->trail_count);
+	paint_cursor_point(x-offset,baseline+line*gpu.ch,origin,columns,traveling || m->trail_count);
 }
 
 static void paint_moving_carets(double now, double view, int origin, int columns, BOOL reset, BOOL *moving)
@@ -522,8 +534,8 @@ static void paint_moving_carets(double now, double view, int origin, int columns
 			m->column = column_of(&doc,pos);
 			m->row = row_of(&doc,pos);
 		}
-		paint_cursor(m,m->column-left,m->row,origin,tab_height()+pad-view*gpu.ch,
-			columns,now,reset,visible,moving);
+		paint_cursor(m,m->column,m->row,origin,tab_height()+pad-view*gpu.ch,
+			left,columns,now,reset,visible,moving);
 	}
 }
 
@@ -641,7 +653,7 @@ static BOOL paint(int width, int height)
 		UINT ink = row == caret_row ? RGB(118,216,232) : RGB(128,142,163);
 		if (invalid) ink = RGB(255,154,154);
 		int right = origin-2*pad;
-		for (int n = row+1; n; n /= 10) {
+		for (int n = show_line_numbers ? row+1 : 0; n; n /= 10) {
 			right -= cw;
 			draw_quad(right, y, cw, ch, ink, '0'+n%10);
 		}
@@ -844,6 +856,12 @@ static BOOL save_document(BOOL as)
 	if (error == ERROR_REVISION_MISMATCH) {
 		MessageBoxW(window, L"The file changed again while saving. Please save again to review the conflict.",
 			L"tkeditor", MB_OK | MB_ICONWARNING);
+		return FALSE;
+	}
+	if (error == ERROR_SHARING_VIOLATION) {
+		MessageBoxW(window, L"Another program is blocking changes to the file or its folder. "
+			L"Close that program and retry, or use Save As in another folder.",
+			L"Could not save", MB_OK | MB_ICONWARNING);
 		return FALSE;
 	}
 	if (!report(error)) return FALSE;
