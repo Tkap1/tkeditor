@@ -1,6 +1,7 @@
 indentation_display_size: 4;
 scroll_offset: 0.0;
 cursor_smoothness: 0.0;
+cursor_trail_duration: 0.2;
 scroll_smoothness: 0.0;
 
 foreground_color: 0xE0E5ED;

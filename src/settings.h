@@ -42,9 +42,9 @@ typedef struct {
 	BOOL set;
 } NumberSetting;
 
-static double number_setting(NumberSetting global, NumberSetting local)
+static double number_setting(NumberSetting global, NumberSetting local, double fallback)
 {
-	return local.set ? local.value : global.value;
+	return local.set ? local.value : global.set ? global.value : fallback;
 }
 
 typedef struct {
@@ -63,7 +63,7 @@ typedef struct {
 	int inherited_count;
 	int error_line, count, indentation_display_size;
 	enum { inherit_extension, extension_on, extension_off } extend_comments;
-	NumberSetting scroll_offset, cursor_smoothness, scroll_smoothness;
+	NumberSetting scroll_offset, cursor_smoothness, cursor_trail_duration, scroll_smoothness;
 	ColorRule *rules;
 	ColorSettings colors;
 	URegularExpression **symbols;
@@ -182,7 +182,7 @@ static void free_rules(Settings *s)
 	s->keys = (Keymap){0};
 	s->indentation_display_size = 0;
 	s->extend_comments = inherit_extension;
-	s->scroll_offset = s->cursor_smoothness = s->scroll_smoothness = (NumberSetting){0};
+	s->scroll_offset = s->cursor_smoothness = s->cursor_trail_duration = s->scroll_smoothness = (NumberSetting){0};
 }
 
 static wchar_t *spaces(wchar_t *p)
@@ -319,6 +319,7 @@ static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 	NumberSetting *number = NULL;
 	if (!wcscmp(key,L"scroll_offset")) number = &s->scroll_offset;
 	else if (!wcscmp(key,L"cursor_smoothness")) number = &s->cursor_smoothness;
+	else if (!wcscmp(key,L"cursor_trail_duration")) number = &s->cursor_trail_duration;
 	else if (!wcscmp(key,L"scroll_smoothness")) number = &s->scroll_smoothness;
 	else if (wcscmp(key,L"indentation_display_size")) return FALSE;
 	if (number) {
@@ -545,6 +546,7 @@ static void apply_settings(Settings *s, Settings *next)
 	s->indentation_display_size = next->indentation_display_size;
 	s->scroll_offset = next->scroll_offset;
 	s->cursor_smoothness = next->cursor_smoothness;
+	s->cursor_trail_duration = next->cursor_trail_duration;
 	s->scroll_smoothness = next->scroll_smoothness;
 	s->extend_comments = next->extend_comments;
 	s->snippets = next->snippets;

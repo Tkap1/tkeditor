@@ -167,18 +167,17 @@ At 0.0 (the default), scrolling starts when the caret would leave the window. At
 
 ### Cursor and scroll animation
 
-Set either duration in seconds in the global or local `.tkeditor` file. Both default to zero for instant movement. A local zero disables a global animation. Changes reload on save.
+Set animation durations in seconds in the global or local `.tkeditor` file. Cursor and scroll smoothness default to zero for instant movement. A local zero disables a global animation. Changes reload on save.
 
 ```text
 cursor_smoothness: 0.5;
+cursor_trail_duration: 0.2;
 scroll_smoothness: 0.15;
 ```
 
 In this example the document caret takes half a second to reach its new position, and vertical scrolling takes 0.15 seconds. Each new movement starts from the current visual position. Typing, selections and navigation take effect immediately. Switching tabs snaps to the saved view.
 
-Document carets are four pixels wide. Dialog input fields use a three-pixel caret.
-
-Dialog input fields use the same cursor width, color, blinking, and movement as the document. When `cursor_smoothness` is greater than zero, each moving caret leaves a continuous trail that fades over 200 ms. The trail rounds bends between sampled positions and covers the full caret height during vertical movement. Adjacent sections share edges through turns, and the shader antialiases the outline while keeping text pixel-aligned. The trail stays connected during large jumps such as Page Down. Scrolling alone creates no trail.
+Document and dialog cursors share the same four-pixel width, color, blinking, and movement. When `cursor_smoothness` is greater than zero, each moving caret leaves a trail that fades over `cursor_trail_duration` seconds (default 0.2). Set `cursor_trail_duration: 0;` to disable the trail while keeping smooth movement. The trail rounds bends between sampled positions and covers the full caret height during vertical movement. Adjacent sections share edges through turns, and the shader antialiases the outline while keeping text pixel-aligned. The trail stays connected during large jumps such as Page Down. Scrolling alone creates no trail.
 
 ### Text colors
 

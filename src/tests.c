@@ -2343,6 +2343,7 @@ static void save_rules(int layer, const wchar_t *text)
 static void write_rules(int layer, const wchar_t *text)
 {
 	save_rules(layer,text);
+	settings[layer].dirty = TRUE; // Simulate the watcher even for identical sizes and timestamps.
 	check_settings();
 }
 
@@ -2440,7 +2441,12 @@ static void scroll_settings(void)
 	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,tab_height()+2*pad+9*gpu.ch));
 	move_caret(&doc, 8, FALSE);
 	assert(top == 0);
-	write_rules(0,L"cursor_smoothness: 0.5;\nscroll_smoothness: 1.25;");
+	write_rules(0,L"cursor_smoothness: 0.5;\nscroll_smoothness: 1.25;\ncursor_trail_duration: 0.45;");
+	assert(cursor_trail_duration == 0.45);
+	write_rules(1,L"cursor_trail_duration: 0;");
+	assert(!cursor_trail_duration && cursor_smoothness == 0.5);
+	write_rules(1,L"cursor_trail_duration: -1;");
+	assert(settings[1].error_line == 1 && !cursor_trail_duration);
 	assert(cursor_smoothness == 0.5 && scroll_smoothness == 1.25);
 	assert(paint(400,200) && !animating);
 	move_caret(&doc, 9, FALSE);
@@ -2465,6 +2471,7 @@ static void scroll_settings(void)
 	SendMessageW(window,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(mouse.x,mouse.y));
 	command(cmd_undo);
 	write_rules(1,L"cursor_smoothness: 0;");
+	assert(cursor_trail_duration == 0.45);
 	assert(!cursor_smoothness && scroll_smoothness == 1.25);
 	write_rules(1,L"scroll_smoothness: -0.5;");
 	assert(settings[1].error_line && !cursor_smoothness && scroll_smoothness == 1.25);
@@ -2474,6 +2481,7 @@ static void scroll_settings(void)
 	assert(DeleteFileW(settings[1].file));
 	write_rules(0, L"scroll_offset: 0.5;");
 	assert(!scroll_smoothness && !cursor_smoothness && paint(400,200) && !animating);
+	assert(cursor_trail_duration == 0.2);
 	assert(top == 3);
 	move_caret(&doc, 5, FALSE);
 	assert(top == 3);
@@ -2844,6 +2852,7 @@ static void color_settings(void)
 	assert(settings[0].colors.background.set && background_color == default_background);
 	assert(settings[0].colors.cursor.set && cursor_color == default_cursor);
 	assert(settings[0].extend_comments == extension_on && extend_comments);
+	assert(settings[0].cursor_trail_duration.set && cursor_trail_duration == 0.2);
 	assert(!ui.mask && ui.panel == RGB(38,41,46) && ui.input == RGB(56,60,67));
 	assert(ui.text == RGB(235,239,245) && ui.muted == RGB(162,174,189));
 	assert(ui.selection == RGB(8,68,109) && ui.match == RGB(87,193,255));
@@ -3317,6 +3326,10 @@ static void frame_loop_tests(void)
 	type_query(L"abc");
 	assert(paint(400,200) && animating && query.cursor == 3);
 	assert(query_motion.x.from == 0 && query_motion.x.target == 3 && query_motion.trail_count == 1);
+	cursor_trail_duration = 0;
+	type_query(L"d");
+	assert(paint(400,200) && animating && !query_motion.trail_count && query_motion.x.target == 4);
+	cursor_trail_duration = 0.2;
 	show_palette(line_palette);
 	assert(paint(400,200) && !animating && !query_motion.trail_count && query_motion.x.target == 0);
 	cursor_smoothness = 0;
@@ -3335,12 +3348,21 @@ static void frame_loop_tests(void)
 	moving = FALSE;
 	paint_moving_carets(1.11,0,50,30,FALSE,&moving);
 	assert(moving && cursor_motion->trail_count == 3);
+	cursor_trail_duration = 0.5;
 	moving = FALSE;
 	paint_moving_carets(1.32,0.5,50,30,FALSE,&moving);
+	assert(moving && cursor_motion->trail_count);
+	moving = FALSE;
+	paint_moving_carets(1.62,0.5,50,30,FALSE,&moving);
 	assert(!moving && !cursor_motion->trail_count);
+	cursor_trail_duration = 0;
 	move_caret(&doc,1,FALSE);
-	paint_moving_carets(1.35,0,50,30,TRUE,&moving);
+	paint_moving_carets(1.65,0,50,30,FALSE,&moving);
+	assert(moving && !cursor_motion->trail_count);
+	moving = FALSE;
+	paint_moving_carets(1.76,0,50,30,FALSE,&moving);
 	assert(!moving && !cursor_motion->trail_count);
+	cursor_trail_duration = 0.2;
 	flush_batch();
 	assert(PostMessageW(window,WM_KEYDOWN,VK_LEFT,0));
 	assert(SetTimer(window,6,350,stop_test_loop));

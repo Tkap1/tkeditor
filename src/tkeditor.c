@@ -16,6 +16,8 @@ static FileVersion disk_version;
 static wchar_t root[MAX_PATH];
 static int top, left, rows, client_width, goal = -1;
 static double scroll_offset, cursor_smoothness, scroll_smoothness;
+#define DEFAULT_TRAIL_DURATION 0.2
+static double cursor_trail_duration = DEFAULT_TRAIL_DURATION;
 static int first_slot, last_slot;
 static BOOL blink, needs_redraw, animating, frame_ready, resizing;
 enum { pad = 10, caret_width = 4 };
@@ -160,9 +162,11 @@ static void check_settings(void)
 		settings[0].extend_comments) != extension_off;
 	selection_color = tint_background(RGB(71,130,200),50);
 	refresh_dialog_colors();
-	double offset = number_setting(settings[0].scroll_offset,settings[1].scroll_offset);
-	cursor_smoothness = number_setting(settings[0].cursor_smoothness,settings[1].cursor_smoothness);
-	scroll_smoothness = number_setting(settings[0].scroll_smoothness,settings[1].scroll_smoothness);
+	double offset = number_setting(settings[0].scroll_offset,settings[1].scroll_offset,0);
+	cursor_smoothness = number_setting(settings[0].cursor_smoothness,settings[1].cursor_smoothness,0);
+	cursor_trail_duration = number_setting(settings[0].cursor_trail_duration,settings[1].cursor_trail_duration,
+		DEFAULT_TRAIL_DURATION);
+	scroll_smoothness = number_setting(settings[0].scroll_smoothness,settings[1].scroll_smoothness,0);
 	if (offset != scroll_offset) {
 		scroll_offset = offset;
 		update_scroll_limits();
@@ -449,7 +453,8 @@ static void draw_trail(TrailSection *points, int count, int capacity)
 
 static void paint_cursor_trail(CaretMotion *m, TrailPoint head, double now, double baseline, int origin)
 {
-	const double lifetime = 0.2;
+	const double lifetime = cursor_trail_duration;
+	assert(lifetime > 0);
 	double fade = 1-(now-head.time)/lifetime;
 	TrailSection points[4*(_countof(m->trail)+1)];
 	points[0] = (TrailSection){origin+head.x*gpu.cw+caret_width*0.5,baseline+(head.row+0.5)*gpu.ch,0,0,fade};
@@ -481,12 +486,14 @@ static void paint_cursor(CaretMotion *m, int column, int row, int origin, double
 	double x = interpolate(&m->x,column,now,cursor_smoothness,reset,&traveling);
 	double line = interpolate(&m->y,row,now,cursor_smoothness,reset,&traveling);
 	if (traveling) *moving = TRUE;
-	if (reset || !visible) m->trail_count = 0;
+	if (reset || !visible || !cursor_trail_duration) m->trail_count = 0;
 	if (!visible) return;
 	// Keep the final point's timestamp fixed so the entire trail fades at rest.
 	TrailPoint head = {x,line,now};
 	BOOL arrived = !traveling && m->trail_count && (m->trail[0].x != x || m->trail[0].row != line);
-	if (arrived || (traveling && (!m->trail_count || now-m->trail[0].time >= 0.025))) {
+	// Reserve one sample for the fading tail and one for arrival.
+	double interval = cursor_trail_duration/(_countof(m->trail)-2);
+	if (arrived || (traveling && cursor_trail_duration && (!m->trail_count || now-m->trail[0].time >= interval))) {
 		if (m->trail_count == (int)_countof(m->trail)) --m->trail_count;
 		memmove(m->trail+1,m->trail,m->trail_count*sizeof(TrailPoint));
 		m->trail[0] = head;
