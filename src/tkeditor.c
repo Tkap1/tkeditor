@@ -1042,6 +1042,8 @@ static BOOL save_document(BOOL as)
 		if (choice != IDYES) return FALSE;
 	}
 	const FileVersion *expected = error ? NULL : &current;
+	if (enabled_setting(settings[0].trim_whitespace_on_save,settings[1].trim_whitespace_on_save) &&
+		!trim_whitespace()) return report(ERROR_OUTOFMEMORY);
 	error = save_version(&doc, name, expected, &disk_version);
 	if (doc.cp1252 && error == ERROR_NO_UNICODE_TRANSLATION) {
 		if (MessageBoxW(window,L"Some characters cannot be saved in Windows-1252. Save as UTF-8 instead?",

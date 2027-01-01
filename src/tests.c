@@ -3142,6 +3142,7 @@ static void color_settings(void)
 	assert(settings[0].colors.background.set && background_color == default_background);
 	assert(settings[0].colors.cursor.set && cursor_color == default_cursor);
 	assert(settings[0].extend_comments == setting_on && extend_comments);
+	assert(settings[0].trim_whitespace_on_save == setting_on);
 	assert(settings[0].show_line_numbers == setting_on && show_line_numbers);
 	assert(settings[0].show_function_header == setting_on && show_function_header);
 	assert(settings[0].cursor_trail_duration.set && cursor_trail_duration == 0.2);
@@ -3399,6 +3400,46 @@ static void save_shortcut_tests(void)
 	press_ctrl('W',FALSE);
 	assert(DeleteFileW(name));
 	puts("Ctrl+S, Enter, paste, undo and explicit Windows-1252 conversion passed");
+}
+
+static void trim_tests(void)
+{
+	wchar_t name[MAX_PATH];
+	assert(GetTempFileNameW(L"build",L"trm",0,name));
+	const char before[] = "  a b \t\r\n \t\n\tc  ";
+	const char after[] = "  a b\r\n\n\tc";
+	write_fixture(name,before,sizeof(before)-1);
+	change_document(open_existing,name);
+	BoolSetting global = settings[0].trim_whitespace_on_save, local = settings[1].trim_whitespace_on_save;
+	settings[0].trim_whitespace_on_save = setting_inherit;
+	settings[1].trim_whitespace_on_save = setting_inherit;
+	doc.anchor = doc.length;
+	doc.cursor = 6;
+	assert(save_document(FALSE) && doc.saved == doc.revision);
+	expect_bytes(name,after,sizeof(after)-1);
+	assert(doc.anchor == 10 && doc.cursor == 5 && doc.length == 10);
+	Edit *trim = doc.undo;
+	assert(trim && save_document(FALSE) && doc.undo == trim);
+	document_history(FALSE);
+	assert(doc.anchor == 16 && doc.cursor == 6 && doc.saved != doc.revision);
+	document_history(TRUE);
+	assert(doc.anchor == 10 && doc.cursor == 5 && doc.saved == doc.revision);
+	document_history(FALSE);
+	settings[1].trim_whitespace_on_save = setting_off;
+	assert(save_document(FALSE) && doc.length == 16);
+	expect_bytes(name,before,sizeof(before)-1);
+	settings[0].trim_whitespace_on_save = setting_off;
+	settings[1].trim_whitespace_on_save = setting_on;
+	line_cursors();
+	assert(save_document(FALSE) && caret_count == 3);
+	assert(carets[0].pos == 5 && carets[1].pos == 7 && carets[2].pos == 10);
+	document_history(FALSE);
+	assert(caret_count == 3 && carets[0].pos == 7 && carets[1].pos == 11 && carets[2].pos == 16);
+	document_history(TRUE);
+	settings[0].trim_whitespace_on_save = global;
+	settings[1].trim_whitespace_on_save = local;
+	command(cmd_close);
+	assert(DeleteFileW(name));
 }
 
 static void external_edits(void)
@@ -4062,6 +4103,7 @@ static void rendering(void)
 	while (tab_count > 1) command(cmd_close);
 	command(cmd_close);
 	save_shortcut_tests();
+	trim_tests();
 	external_edits();
 	control_characters();
 	python_tests();

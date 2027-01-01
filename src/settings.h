@@ -73,6 +73,7 @@ typedef struct {
 	int inherited_count;
 	int error_line, count, indentation_display_size;
 	BoolSetting extend_comments, show_line_numbers, show_function_header;
+	BoolSetting trim_whitespace_on_save;
 	NumberSetting scroll_offset, cursor_smoothness, cursor_trail_duration, scroll_smoothness, closing_brace_min_lines;
 	ColorRule *rules;
 	ColorSettings colors;
@@ -280,6 +281,7 @@ static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 	}
 	BoolSetting *toggle = NULL;
 	if (!wcscmp(key,L"extend_comments")) toggle = &s->extend_comments;
+	else if (!wcscmp(key,L"trim_whitespace_on_save")) toggle = &s->trim_whitespace_on_save;
 	else if (!wcscmp(key,L"show_line_numbers")) toggle = &s->show_line_numbers;
 	else if (!wcscmp(key,L"show_function_header")) toggle = &s->show_function_header;
 	if (toggle) {

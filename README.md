@@ -566,6 +566,8 @@ Ctrl+Up and Ctrl+Down look at the adjacent line in the direction of travel. If i
 
 A leading asterisk in the title marks unsaved edits. Canceling a save or encountering a save error keeps the document open. In Save As, type the desired extension in the filename. A path already open in another tab cannot be overwritten with Save As.
 
+Save and Save As remove trailing spaces and tabs from every line by default, including whitespace-only lines and the final line. Line endings stay intact. Set `trim_whitespace_on_save: false;` in the global or local `.tkeditor` to preserve trailing whitespace. One Undo restores all trimmed whitespace, even if writing the file failed.
+
 The editor checks the active file's identity, size and last write time every 500 ms and when switching to its tab. With no unsaved edits, it automatically reloads external changes and keeps the primary selection at the same lines and columns where possible. Loading different text clears undo history, extra cursors and active snippet stops. If the file is temporarily unavailable or unreadable, the editor keeps the current text and retries.
 
 With unsaved edits, the editor keeps your buffer and checks again when you save. If the file changed on disk, choose **Yes** to overwrite it with your edits, **No** to discard your edits and load the external version, or **Cancel** to leave both versions untouched. If another program deleted the file, saving asks whether to recreate it.

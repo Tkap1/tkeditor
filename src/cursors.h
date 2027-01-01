@@ -182,6 +182,67 @@ static BOOL edit_carets(Change *changes, int count, int primary)
 	return TRUE;
 }
 
+static void finish_line_edit(CaretHistory *saved, Caret single)
+{
+	if (saved) finish_caret_edit(saved);
+	else {
+		doc.cursor = doc.undo->cursor_after = single.pos;
+		doc.anchor = single.anchor;
+		doc.undo->anchor_delta = doc.anchor-doc.cursor;
+		goal = -1;
+	}
+	title();
+}
+
+// After replace_many, a is the new line end and b is the original one.
+static int trimmed_position(const Change *changes, int count, int pos)
+{
+	int lo = 0, hi = count;
+	while (lo < hi) {
+		int mid = lo+(hi-lo)/2;
+		if (changes[mid].b <= pos) lo = mid+1;
+		else hi = mid;
+	}
+	if (lo) pos -= changes[lo-1].b-changes[lo-1].a;
+	return lo < count ? min(pos,changes[lo].a) : pos;
+}
+
+static BOOL trim_whitespace(void)
+{
+	Change *changes = NULL;
+	int count = 0, capacity = 0;
+	for (int row = 0; row < doc.count; ++row) {
+		int end = line_end(&doc,row), start = end;
+		while (start > doc.lines[row] && (doc.text[start-1] == ' ' || doc.text[start-1] == '\t')) --start;
+		if (start == end) continue;
+		if (count == capacity) {
+			capacity = min(doc.count,capacity*2+16);
+			Change *next = realloc(changes,capacity*sizeof(*changes));
+			if (!next) { free(changes); return FALSE; }
+			changes = next;
+		}
+		changes[count++] = (Change){start,end};
+	}
+	if (!count) return TRUE;
+	Caret single = {doc.anchor,doc.cursor,goal};
+	Caret *list = caret_count ? carets : &single;
+	CaretHistory *saved = caret_count ? save_carets(caret_count) : NULL;
+	if ((caret_count && !saved) || !replace_many(&doc,changes,count)) {
+		free(changes);
+		free(saved);
+		return FALSE;
+	}
+	end_snippet();
+	for (int i = 0; i < max(1,caret_count); ++i) {
+		list[i].anchor = trimmed_position(changes,count,list[i].anchor);
+		list[i].pos = trimmed_position(changes,count,list[i].pos);
+		list[i].goal = -1;
+	}
+	free(changes);
+	finish_line_edit(saved,single);
+	return TRUE;
+}
+
 static BOOL move_blocks(LineMoves *moves)
 {
 	int start = doc.lines[moves->blocks[0].first];
@@ -353,14 +414,7 @@ static void edit_lines(int id)
 		list[i] = list[i].anchor > list[i].pos ? (Caret){b,a,-1} : (Caret){a,b,-1};
 	}
 	free(selections);
-	if (saved) finish_caret_edit(saved);
-	else {
-		doc.cursor = doc.undo->cursor_after = single.pos;
-		doc.anchor = single.anchor;
-		doc.undo->anchor_delta = doc.anchor-doc.cursor;
-		goal = -1;
-	}
-	title();
+	finish_line_edit(saved,single);
 	reveal();
 	return;
 failed:
