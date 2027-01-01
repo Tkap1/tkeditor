@@ -1628,6 +1628,9 @@ static void update_layout(int width, int height)
 
 static UINT hint_key;
 
+enum { same_indent_up = 256, same_indent_down }; // Outside the Win32 virtual key range.
+static void navigate_carets(int key, BOOL ctrl, BOOL shift);
+
 static void command(int id)
 {
 	Document *d = active_document();
@@ -1679,6 +1682,9 @@ static void command(int id)
 	}
 	case cmd_line: show_palette(line_palette); break;
 	case cmd_function_start: jump_to_function(function_jump_target(),FALSE); break;
+	case cmd_indent_up: case cmd_indent_down:
+		if (d == &doc) navigate_carets(id == cmd_indent_up ? same_indent_up : same_indent_down,FALSE,FALSE);
+		break;
 	case cmd_find: show_palette(find_palette); break;
 	case cmd_find_replace: show_palette(replace_palette); break;
 	case cmd_find_next: case cmd_find_previous:
@@ -1754,16 +1760,24 @@ static BOOL navigate(Document *d, Caret *caret, int key, BOOL ctrl, BOOL shift)
 		break;
 	}
 	case VK_END: p = ctrl ? d->length : line_end(d,row); break;
-	case VK_UP: delta = -1; break;
-	case VK_DOWN: delta = 1; break;
+	case same_indent_up: case VK_UP: delta = -1; break;
+	case same_indent_down: case VK_DOWN: delta = 1; break;
 	case VK_PRIOR: delta = -rows; break;
 	case VK_NEXT: delta = rows; break;
 	default: return FALSE;
 	}
 	if (delta) {
-		if (caret->goal < 0) caret->goal = column_of(d,p);
+		if (caret->goal < 0) caret->goal = column_in_row(d,row,p);
 		int target = row+delta;
-		if (ctrl && (key == VK_UP || key == VK_DOWN) && target >= 0 && target < d->count) {
+		if (key == same_indent_up || key == same_indent_down) {
+			assert(d == &doc);
+			int level = column_in_row(d,row,d->lines[row]+indentation_at(row,p));
+			for (; target >= 0 && target < d->count; target += delta) {
+				int first = first_nonblank(d,target);
+				if (first >= 0 && column_in_row(d,target,first) == level) break;
+			}
+			if (target < 0 || target >= d->count) return TRUE;
+		} else if (ctrl && (key == VK_UP || key == VK_DOWN) && target >= 0 && target < d->count) {
 			BOOL blank = blank_line(d, target);
 			do { target += delta; }
 			while (target >= 0 && target < d->count && blank_line(d, target) == blank);
@@ -1790,6 +1804,11 @@ static void key_down(int key)
 	case VK_BACK: edit(NULL, 0, ctrl ? delete_word_left : -1); return;
 	case VK_DELETE: edit(NULL, 0, ctrl ? delete_word_right : 1); return;
 	}
+	navigate_carets(key,ctrl,shift);
+}
+
+static void navigate_carets(int key, BOOL ctrl, BOOL shift)
+{
 	Document *d = active_document();
 	if (d == &doc && caret_count) {
 		for (int i = 0; i < caret_count; ++i)
@@ -1812,6 +1831,7 @@ static int bound_command(UINT hotkey)
 		switch (id) {
 		case cmd_delete_line: return cmd_cut;
 		case cmd_toggle_comment: case cmd_quick_swap: case cmd_function_start: return 0;
+		case cmd_indent_up: case cmd_indent_down: return 0;
 		case cmd_hints: case cmd_back: case cmd_forward: case cmd_prev_tab: case cmd_next_tab:
 		case cmd_bookmark: case cmd_next_bookmark: case cmd_definition: case cmd_switch_header_source:
 		case cmd_next_match: case cmd_skip_match: case cmd_cursor_above: case cmd_cursor_below:
@@ -1825,6 +1845,7 @@ static int bound_command(UINT hotkey)
 static BOOL repeat_command(int id)
 {
 	switch (id) {
+	case cmd_indent_up: case cmd_indent_down:
 	case cmd_back: case cmd_forward: case cmd_prev_tab: case cmd_next_tab:
 	case cmd_move_up: case cmd_move_down: case cmd_duplicate_up: case cmd_duplicate_down:
 	case cmd_font_larger: case cmd_font_smaller: case cmd_cursor_above: case cmd_cursor_below:

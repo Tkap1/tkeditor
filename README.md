@@ -66,6 +66,7 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Line End | End | Move to the end of the line. |
 | Move by Word | Ctrl+Left / Ctrl+Right | Move to the previous or next word boundary. |
 | Move by Block | Ctrl+Up / Ctrl+Down | Skip the adjacent run of blank or nonblank lines. |
+| Same Indent Up / Down | Ctrl+8 / Ctrl+9 | Jump to the previous or next nonblank line at the same indentation. |
 | Document Start / End | Ctrl+Home / Ctrl+End | Jump to the beginning or end of the document. |
 | Extend Selection | Shift+movement key or Shift+click | Select from the anchor to the new caret position. Dragging also selects text. |
 | New Line | Enter | Start a line with matching indentation. |
@@ -533,6 +534,10 @@ Add Cursors to Line Ends includes blank and partially selected lines. A selectio
 Typing, pasting, deleting, navigating and Shift selection apply at every cursor. Copy joins selections with line breaks. Paste inserts the same clipboard text at every cursor. Enter uses each line's own indentation. Overlapping selections merge. After Ctrl+D or Ctrl+K, the most recently selected match is active. Clicking in the document, selecting all, inserting a snippet or jumping to a location also returns to one cursor. Each multi-cursor edit takes one undo step. Undo restores all cursors and selections from before the edit. Redo restores their positions after the edit, including any merged cursors.
 
 ### Indentation and line edits
+
+Ctrl+8 (`same_indent_up`) and Ctrl+9 (`same_indent_down`) use the line's indentation when the caret is in the text. Inside leading whitespace, only the indentation before the caret counts. Place the caret at column zero to jump between unindented lines.
+
+Each cursor skips blank lines and lines indented more or less than the target. Tabs count at their configured display width. The jump preserves the preferred column and stops at the end of shorter lines. If no exact match exists, the cursor stays put.
 
 Enter copies the current line's leading tabs and spaces exactly, including mixed indentation. Splitting inside the indentation copies only the whitespace before the caret. Undo removes the newline and its automatic indentation together.
 

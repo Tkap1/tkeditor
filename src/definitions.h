@@ -122,8 +122,7 @@ static FunctionHeader enclosing_function(Document *d, int row)
 		if (start < 0) continue;
 		const wchar_t *s = d->text+start;
 		if (*s == '#' || (*s == '/' && (s[1] == '/' || s[1] == '*'))) continue;
-		int indent = 0;
-		for (int p = d->lines[i]; p < start; ++p) indent = next_column(indent,d->text[p]);
+		int indent = column_in_row(d,i,start);
 		if (indent >= limit) continue;
 		if (i == row && *s == '}') { limit = indent+1; continue; }
 		if (*s == '{' || *s == ')') continue;

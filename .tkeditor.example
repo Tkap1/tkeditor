@@ -64,6 +64,8 @@ increase_font_size: "Ctrl+NumpadPlus";
 decrease_font_size: "Ctrl+NumpadMinus";
 go_to_line: "Ctrl+G";
 go_to_function_start: "Ctrl+J";
+same_indent_up: "Ctrl+8";
+same_indent_down: "Ctrl+9";
 toggle_line_bookmark: "Ctrl+Shift+X";
 next_bookmark: "Ctrl+Shift+C";
 insert_snippet: "Ctrl+Y";

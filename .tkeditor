@@ -6,7 +6,7 @@ cursor_color: 0x76D8E8;
 
 show_line_numbers: true;
 show_function_header: true;
-closing_brace_min_lines: 3;
+# closing_brace_min_lines: 3;
 
 # One ICU regular expression per line. Later matches override earlier ones.
 # Use null to restore the default text color.

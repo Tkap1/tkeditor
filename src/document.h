@@ -138,12 +138,17 @@ static int next_column(int col, wchar_t c)
 	return col + (c == '\t' ? tab_width : 1);
 }
 
-static int column_of(const Document *d, int pos)
+static int column_in_row(const Document *d, int row, int pos)
 {
 	int col = 0;
-	for (int p = d->lines[row_of(d, pos)]; p < pos; p = following(d, p))
+	for (int p = d->lines[row]; p < pos; p = following(d, p))
 		col = next_column(col, d->text[p]);
 	return col;
+}
+
+static int column_of(const Document *d, int pos)
+{
+	return column_in_row(d,row_of(d,pos),pos);
 }
 
 static int position_at(const Document *d, int row, int col)

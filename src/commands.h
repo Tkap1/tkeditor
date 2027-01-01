@@ -6,7 +6,7 @@ enum { cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
 	cmd_find, cmd_find_replace, cmd_find_next, cmd_find_previous, cmd_global_settings, cmd_local_settings, cmd_symbols, cmd_python,
 	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark, cmd_definition, cmd_function_start,
 	cmd_duplicate_up, cmd_duplicate_down, cmd_move_up, cmd_move_down, cmd_cursor_above, cmd_cursor_below,
-	cmd_back, cmd_forward, cmd_font_larger, cmd_font_smaller,
+	cmd_back, cmd_forward, cmd_font_larger, cmd_font_smaller, cmd_indent_up, cmd_indent_down,
 	cmd_palette, cmd_prev_tab, cmd_next_tab, cmd_hints, cmd_toggle_comment, cmd_quick_swap, cmd_count };
 
 static const struct {
@@ -28,6 +28,8 @@ static const struct {
 	{cmd_font_smaller, L"Decrease Font Size", L"decrease_font_size"},
 	{cmd_line, L"Go to Line", L"go_to_line"},
 	{cmd_function_start, L"Go to Function Start", L"go_to_function_start"},
+	{cmd_indent_up, L"Same Indent Up", L"same_indent_up"},
+	{cmd_indent_down, L"Same Indent Down", L"same_indent_down"},
 	{cmd_bookmark, L"Toggle Line Bookmark", L"toggle_line_bookmark"},
 	{cmd_next_bookmark, L"Next Bookmark", L"next_bookmark"},
 	{cmd_snippet, L"Insert Snippet", L"insert_snippet"},

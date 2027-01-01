@@ -529,6 +529,45 @@ static void word_deletion(void)
 	puts("Word deletion passed");
 }
 
+static void indentation_jumps(void)
+{
+	const wchar_t sample[] = L"\n\na {\n\tb\n\tb {\n\t\tc\n\t\tc\n\t}\n}";
+	command(cmd_all);
+	edit(sample,_countof(sample)-1,0);
+	static const int jumps[][3] = { // Source line, offset and target line.
+		{7,3,6}, {8,2,5}, {9,1,3}, {7,1,5}, {7,0,3},
+		{6,3,7}, {5,2,8}, {3,1,9}, {7,1,8}, {7,0,9}
+	};
+	for (int i = 0; i < (int)_countof(jumps); ++i) {
+		int from = jumps[i][0]-1, offset = jumps[i][1], to = jumps[i][2]-1;
+		goal = -1;
+		move_caret(&doc,doc.lines[from]+offset,FALSE);
+		press_ctrl(to < from ? '8' : '9',FALSE);
+		assert(doc.cursor == doc.lines[to]+offset && doc.anchor == doc.cursor);
+	}
+	int width = tab_width;
+	tab_width = 4;
+	const wchar_t mixed[] = L"\tabcd\r\n\t\nouter\n\t\tdeep\n    x\n\tabcd";
+	command(cmd_all);
+	edit(mixed,_countof(mixed)-1,0);
+	move_caret(&doc,line_end(&doc,0),FALSE);
+	press_ctrl('8',FALSE);
+	assert(doc.cursor == line_end(&doc,0));
+	press_ctrl('9',FALSE);
+	assert(doc.cursor == line_end(&doc,4) && goal == 8);
+	press_ctrl('9',FALSE);
+	assert(doc.cursor == doc.length);
+	press_ctrl('9',FALSE);
+	assert(doc.cursor == doc.length);
+	press_modified(VK_UP,TRUE,FALSE,TRUE);
+	assert(caret_count == 2);
+	press_ctrl('8',FALSE);
+	assert(caret_count == 2 && carets[0].pos == line_end(&doc,0) && carets[1].pos == line_end(&doc,4));
+	press_key(VK_ESCAPE,FALSE,FALSE);
+	tab_width = width;
+	puts("Exact indentation jumps, whitespace, mixed tabs and multiple cursors passed");
+}
+
 static void vertical_jumps(void)
 {
 	const wchar_t blocks[] = L"1\n2\n3\n4\n5\n6\n7\n\n9\n10\n11\n12\n13\n14\n15\n16\n\n18\n19\n20\n\n\n\n\n25";
@@ -3964,6 +4003,7 @@ static void rendering(void)
 	edit(NULL, 0, 0);
 	doc.saved = doc.revision;
 	navigation();
+	indentation_jumps();
 	vertical_jumps();
 	command(cmd_all);
 	wchar_t lines[99];
