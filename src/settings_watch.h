@@ -17,7 +17,7 @@ static BOOL watch_directory(int layer)
 	SettingsWatch *w = &watches[layer];
 	if (!w->directory) {
 		wchar_t folder[MAX_PATH];
-		wcscpy_s(folder,MAX_PATH,settings[layer].file);
+		wcscpy_s(folder,MAX_PATH,settings_files[layer].file);
 		wchar_t *slash = wcsrchr(folder,L'\\');
 		if (!slash) return FALSE;
 		slash[1] = 0; // Keep the separator for drive roots.
@@ -45,7 +45,7 @@ static BOOL settings_notified(int layer)
 		return TRUE;
 	}
 	if (!bytes) return TRUE; // Overflow loses filenames. Recheck this layer.
-	const wchar_t *name = wcsrchr(settings[layer].file,L'\\')+1;
+	const wchar_t *name = wcsrchr(settings_files[layer].file,L'\\')+1;
 	FILE_NOTIFY_INFORMATION *entry = (FILE_NOTIFY_INFORMATION *)w->buffer;
 	for (;;) {
 		if (CompareStringOrdinal(entry->FileName,entry->FileNameLength/sizeof(wchar_t),name,-1,TRUE) == CSTR_EQUAL)
@@ -65,7 +65,7 @@ static DWORD WINAPI watch_settings(void *arg)
 		ULONGLONG now = GetTickCount64();
 		BOOL missing = FALSE;
 		for (int i = 0; i < 2; ++i) {
-			if (!*settings[i].file) continue;
+			if (!*settings_files[i].file) continue;
 			if (!watches[i].directory) {
 				if (now < reconnect || !watch_directory(i)) { missing = TRUE; continue; }
 				PostMessageW(hwnd,settings_changed,i+1,0);
@@ -126,7 +126,7 @@ static BOOL start_settings_watch(HWND hwnd)
 	watch_stop = CreateEventW(NULL,TRUE,FALSE,NULL);
 	watch_retry = CreateEventW(NULL,FALSE,FALSE,NULL);
 	for (int i = 0; i < 2; ++i) {
-		if (!*settings[i].file) continue;
+		if (!*settings_files[i].file) continue;
 		watches[i].read.hEvent = CreateEventW(NULL,TRUE,FALSE,NULL);
 		if (!watches[i].read.hEvent) goto fail;
 		watch_directory(i); // Arm before the initial load so no save is missed.

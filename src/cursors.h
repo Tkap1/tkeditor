@@ -186,12 +186,16 @@ static BOOL move_blocks(LineMoves *moves)
 {
 	int start = doc.lines[moves->blocks[0].first];
 	int end = line_end(&doc,moves->blocks[moves->count-1].last);
-	wchar_t *text = malloc((end-start)*sizeof(*text));
-	if (!text) return FALSE;
-	wmemcpy(text,doc.text+start,end-start);
+	Edit *e = begin_edit(&doc,start,end,end-start);
+	if (!e) return FALSE;
+	wchar_t *text = e->data+e->removed;
+	int out = start;
 	for (int i = 0; i < moves->count; ++i) {
 		LineBlock block = moves->blocks[i];
-		int out = doc.lines[block.first];
+		int first = doc.lines[block.first];
+		assert(first >= out);
+		wmemcpy(text+(out-start),doc.text+out,first-out);
+		out = first;
 		// Rotate line contents, keeping each LF or CRLF at its original row.
 		for (int row = block.first; row <= block.last; ++row) {
 			int source = rotated_row(block,row,-moves->step);
@@ -206,9 +210,7 @@ static BOOL move_blocks(LineMoves *moves)
 		}
 		assert(out == line_end(&doc,block.last));
 	}
-	BOOL ok = replace_range(&doc,start,end,text,end-start);
-	free(text);
-	return ok;
+	return commit_edit(&doc,e);
 }
 
 static BOOL duplicate_blocks(const LineMoves *moves)

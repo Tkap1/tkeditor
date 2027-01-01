@@ -268,21 +268,15 @@ static void file_io(void)
 	assert(lock != INVALID_HANDLE_VALUE);
 	assert(!load_file(&d, name) && !wcscmp(sample, d.text));
 	CloseHandle(lock);
-	FILE *f;
-	assert(!_wfopen_s(&f, name, L"wb"));
-	fputs("\xef\xbb\xbf", f);
-	fputc(0xff, f);
-	fclose(f);
+	write_fixture(name,"\xef\xbb\xbf\xff",4);
 	assert(load_file(&d, name) && !wcscmp(sample, d.text));
-	assert(!_wfopen_s(&f,name,L"wb"));
-	for (int i = 0; i < 5000; ++i) fputc('x',f);
-	fputc(0,f);
-	fclose(f);
+	char binary[5001];
+	memset(binary,'x',5000);
+	binary[5000] = 0;
+	write_fixture(name,binary,sizeof(binary));
 	assert(load_file(&d,name) == ERROR_NO_UNICODE_TRANSLATION && !wcscmp(sample,d.text));
 	const char legacy[] = "// Copyright \xa9 \x80\r\n";
-	assert(!_wfopen_s(&f,name,L"wb"));
-	fputs(legacy,f);
-	fclose(f);
+	write_fixture(name,legacy,sizeof(legacy)-1);
 	assert(!load_file(&d,name) && d.cp1252 && !d.bom && d.crlf);
 	assert(!wcscmp(d.text,L"// Copyright \u00a9 \u20ac\r\n"));
 	assert(!save_file(&d,name));
@@ -1370,10 +1364,7 @@ static void parallel_search_tests(void)
 	close_palette();
 
 	// Replace a binary with text and change another file without changing its size.
-	FILE *f;
-	assert(!_wfopen_s(&f,names[0],L"wb"));
-	fputs("ab",f);
-	fclose(f);
+	write_fixture(names[0],"ab",2);
 	HANDLE file = CreateFileW(names[1],GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
 	assert(file != INVALID_HANDLE_VALUE);
 	DWORD written;
@@ -1579,8 +1570,8 @@ static void symbol_tests(void)
 {
 	wchar_t old[2][MAX_PATH];
 	for (int i = 0; i < 2; ++i) {
-		wcscpy_s(old[i], MAX_PATH, settings[i].file);
-		assert(GetTempFileNameW(root,L"sym",0,settings[i].file));
+		wcscpy_s(old[i], MAX_PATH, settings_files[i].file);
+		assert(GetTempFileNameW(root,L"sym",0,settings_files[i].file));
 	}
 	assert(GetTempFileNameW(root,L"opt",0,finder.file));
 	load_find_options();
@@ -1714,9 +1705,9 @@ static void symbol_tests(void)
 	assert(DeleteFileW(nested) && DeleteFileW(finder.file));
 	finder.file[0] = 0;
 	for (int i = 0; i < 2; ++i) {
-		assert(DeleteFileW(settings[i].file));
+		assert(DeleteFileW(settings_files[i].file));
 		check_settings();
-		wcscpy_s(settings[i].file,MAX_PATH,old[i]);
+		wcscpy_s(settings_files[i].file,MAX_PATH,old[i]);
 	}
 	puts("Symbol rules, live filtering, scope persistence and navigation passed");
 }
@@ -1727,8 +1718,8 @@ static void blacklist_tests(void)
 	BOOL initial_regex = regex_mode;
 	wchar_t old[2][MAX_PATH];
 	for (int i = 0; i < 2; ++i) {
-		wcscpy_s(old[i],MAX_PATH,settings[i].file);
-		assert(GetTempFileNameW(root,L"blk",0,settings[i].file));
+		wcscpy_s(old[i],MAX_PATH,settings_files[i].file);
+		assert(GetTempFileNameW(root,L"blk",0,settings_files[i].file));
 	}
 	const wchar_t *names[] = {L"foo.cpp",L"sub dir\\foo.cpp",L"bar.c",
 		L"sub dir\\deep\\inside.c",L"sub dir\\foo.cpp.bak",L"deep",L"bar.cpp"};
@@ -1835,9 +1826,9 @@ static void blacklist_tests(void)
 	assert(DeleteFileW(finder.file));
 	finder.file[0] = 0;
 	for (int i = 0; i < 2; ++i) {
-		assert(DeleteFileW(settings[i].file));
+		assert(DeleteFileW(settings_files[i].file));
 		check_settings();
-		wcscpy_s(settings[i].file,MAX_PATH,old[i]);
+		wcscpy_s(settings_files[i].file,MAX_PATH,old[i]);
 	}
 	puts("Global search and symbol blacklists, local scope and hot reload passed");
 }
@@ -2108,7 +2099,7 @@ static void hint_tests(void)
 	assert(doc.cursor == argument && doc.anchor == argument+3 && doc.undo == undo && doc.revision == revision);
 	assert(top == old_top && left == old_left && !wcscmp(usage,doc.text));
 	assert(paint(1400,300));
-	int col = column_of(&doc,argument)+hint_offset(argument);
+	int col = display_column(3,argument);
 	assert(text_position(3,col+2) == argument+2 && text_position(3,col-2) == argument);
 	press_modified(VK_UP,FALSE,FALSE,TRUE);
 	assert(paint(1400,300) && hints_held && hints.count == 10);
@@ -2119,7 +2110,7 @@ static void hint_tests(void)
 	command(cmd_undo);
 	command(cmd_undo);
 	SendMessageW(window,WM_SYSKEYUP,VK_MENU,0);
-	assert(!hints_held && !hints.count && hint_offset(argument) == 0);
+	assert(!hints_held && !hints.count && display_column(3,argument) == column_of(&doc,argument));
 	assert(doc.cursor == argument && doc.anchor == argument+3 && doc.undo == undo);
 	press_modified(VK_MENU,FALSE,FALSE,TRUE);
 	wait_for_search();
@@ -2171,7 +2162,7 @@ static void hint_tests(void)
 	assert(hints.count == 19);
 	ArgumentHint *extra = hints.items+10;
 	assert(!wcscmp(extra[0].label,L"s_fbo* fbo, u32 internal_format, u32 filtering, b8 wrap"));
-	assert(doc.text[extra[0].pos] == ')' && !hint_offset(extra[0].pos));
+	assert(doc.text[extra[0].pos] == ')' && display_column(extra[0].row,extra[0].pos) == extra[0].column);
 	assert(text_position(extra[0].row,extra[0].column+12) == extra[0].pos);
 	assert(!wcscmp(extra[1].label,labels[0]));
 	assert(!wcscmp(extra[2].label,L", u32 internal_format, u32 filtering, b8 wrap"));
@@ -2438,14 +2429,14 @@ static void save_rules(int layer, const wchar_t *text)
 {
 	Document source;
 	assert(init_document(&source, text, (int)wcslen(text)));
-	assert(!save_file(&source, settings[layer].file));
+	assert(!save_file(&source, settings_files[layer].file));
 	destroy_document(&source);
 }
 
 static void write_rules(int layer, const wchar_t *text)
 {
 	save_rules(layer,text);
-	settings[layer].dirty = TRUE; // Simulate the watcher even for identical sizes and timestamps.
+	settings_files[layer].dirty = TRUE; // Simulate the watcher even for identical sizes and timestamps.
 	check_settings();
 }
 
@@ -2512,7 +2503,7 @@ static void quick_swap_tests(void)
 	command(cmd_undo);
 	assert(caret_count == 3 && doc.anchor == 12 && doc.cursor == 7);
 	single_cursor();
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	doc.anchor = 8;
 	doc.cursor = 9;
@@ -2580,7 +2571,7 @@ static void scroll_settings(void)
 	write_rules(1,L"scroll_smoothness: 0.0;");
 	assert(cursor_smoothness == 0.5 && !scroll_smoothness);
 	assert(paint(400,200) && scroll_motion.from == top);
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	write_rules(0, L"scroll_offset: 0.5;");
 	assert(!scroll_smoothness && !cursor_smoothness && paint(400,200) && !animating);
 	assert(cursor_trail_duration == 0.2);
@@ -2602,12 +2593,12 @@ static void scroll_settings(void)
 	write_rules(1, L"scroll_offset: 0.0;");
 	move_caret(&doc, 0, FALSE);
 	assert(top == 0);
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	assert(scroll_offset == 0.5 && top == -2);
 	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,tab_height()+2*pad+gpu.ch));
 	assert(top == 0);
-	assert(DeleteFileW(settings[0].file));
+	assert(DeleteFileW(settings_files[0].file));
 	check_settings();
 	assert(scroll_offset == 0);
 	destroy_document(&doc);
@@ -2693,7 +2684,7 @@ static void function_header_tests(void)
 	assert(pinned_header(3,1) == 0);
 	assert(replace_range(&doc,doc.lines[1],doc.lines[1]+1,L";",1));
 	assert(pinned_header(3,1) < 0);
-	assert(DeleteFileW(settings[1].file) && DeleteFileW(settings[0].file));
+	assert(DeleteFileW(settings_files[1].file) && DeleteFileW(settings_files[0].file));
 	check_settings();
 	assert(show_function_header);
 	destroy_document(&doc);
@@ -2736,7 +2727,7 @@ static void syntax_colors(void)
 	assert(colors[0] == green && colors[12] == RGB(0,0,0));
 	write_rules(1,L"string: 0x123;");
 	assert(settings[1].error_line && highlight_line(&sample,0,0,60,NULL)[7] == RGB(0,0,0));
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	assert(comment_style(L"src\\main.CPP") == slash_comments);
 	assert(comment_style(L"src.py/unknown.xyz") == slash_comments);
@@ -2796,7 +2787,7 @@ static void comment_extensions(void)
 		highlight_line(&sample,row,0,20,&ink);
 		assert(ink == (row == 1 || row == 3 ? CLR_INVALID : RGB(18,52,86)));
 	}
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	write_rules(0,L"extend_comments: false;");
 	assert(!extend_comments);
 	write_rules(0,L"");
@@ -2898,7 +2889,7 @@ static void brace_label_tests(void)
 	assert(!gpu.used && !closing_brace_min_lines);
 	write_rules(1,L"closing_brace_min_lines: 1.5;");
 	assert(settings[1].error_line == 1 && !closing_brace_min_lines);
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	assert(closing_brace_min_lines == 5);
 	assert(replace_range(&doc,doc.lines[1],doc.lines[1]+1,L" ",1));
@@ -2931,17 +2922,17 @@ static void settings_watch_tests(const wchar_t *folder)
 	wchar_t dir[MAX_PATH], temp[MAX_PATH];
 	swprintf_s(dir,MAX_PATH,L"%s\\watch-%lu",folder,GetCurrentProcessId());
 	assert(CreateDirectoryW(dir,NULL));
-	swprintf_s(settings[1].file,MAX_PATH,L"%s\\.tkeditor",dir);
+	swprintf_s(settings_files[1].file,MAX_PATH,L"%s\\.tkeditor",dir);
 	assert(start_settings_watch(window));
 	Document source;
 	const wchar_t rule[] = L"indentation_display_size: 3;";
 	assert(init_document(&source,rule,_countof(rule)-1));
-	assert(!save_file(&source,settings[0].file));
+	assert(!save_file(&source,settings_files[0].file));
 	wait_settings_message(1);
 	assert(tab_width == 3);
 
 	// A writer can keep the new file locked long after the create notification.
-	HANDLE file = CreateFileW(settings[1].file,GENERIC_WRITE,0,NULL,CREATE_NEW,0,NULL);
+	HANDLE file = CreateFileW(settings_files[1].file,GENERIC_WRITE,0,NULL,CREATE_NEW,0,NULL);
 	assert(file != INVALID_HANDLE_VALUE);
 	const char local[] = "indentation_display_size: 7;";
 	DWORD written;
@@ -2955,13 +2946,13 @@ static void settings_watch_tests(const wchar_t *folder)
 	wait_settings_message(0);
 	assert(tab_width == 7);
 	swprintf_s(temp,MAX_PATH,L"%s\\other",dir);
-	assert(MoveFileW(settings[1].file,temp));
+	assert(MoveFileW(settings_files[1].file,temp));
 	while (tab_width == 7) wait_settings_message(2);
 	assert(tab_width == 3);
-	assert(MoveFileW(temp,settings[1].file));
+	assert(MoveFileW(temp,settings_files[1].file));
 	wait_settings_message(2);
 	assert(tab_width == 7);
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	wait_settings_message(2);
 	assert(tab_width == 3);
 	stop_settings_watch();
@@ -3055,7 +3046,7 @@ static void keybinding_tests(void)
 	write_rules(1,L"\"python_Global\": \"\"\"\n# hotkey: Ctrl+Shift+J\npass\n\"\"\"");
 	assert(!settings[1].error_line && python_binding(parse_hotkey(L"Ctrl+Shift+J"))->local);
 	write_rules(0,L"go_to_line: \"Ctrl+J\";");
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	assert(bound_command(parse_hotkey(L"Ctrl+J")) == cmd_line);
 	write_rules(0,L"# defaults");
@@ -3066,11 +3057,11 @@ static void keybinding_tests(void)
 
 static void startup_binding_tests(void)
 {
-	assert(DeleteFileW(settings[0].file));
+	assert(DeleteFileW(settings_files[0].file));
 	check_settings();
 	const wchar_t duplicate[] = L"save: \"F8\";\n# comment\nfind: \"f8\";";
 	for (int i = 0; i < 3; ++i) {
-		assert(!settings[0].present && !settings[1].present);
+		assert(!settings_files[0].present && !settings_files[1].present);
 		save_rules(0,i == 0 ? duplicate : L"save: \"F8\";");
 		save_rules(1,i == 1 ? duplicate : L"find: \"F8\";");
 		expected_detail = i == 0 ? L"global .tkeditor shortcut conflict on lines 1 and 3" :
@@ -3084,7 +3075,7 @@ static void startup_binding_tests(void)
 			assert(!settings[1].error_line && !settings[1].inherited_count);
 			assert(bound_command(parse_hotkey(L"F8")) == cmd_find && !*shortcuts[cmd_save]);
 		}
-		assert(DeleteFileW(settings[0].file) && DeleteFileW(settings[1].file));
+		assert(DeleteFileW(settings_files[0].file) && DeleteFileW(settings_files[1].file));
 		check_settings();
 		assert(!bound_command(parse_hotkey(L"F8")));
 	}
@@ -3100,7 +3091,7 @@ static void editor_color_tests(void)
 	assert(GetBValue(ui.selection) > GetRValue(ui.selection) && GetRValue(ui.selection) > 160);
 	write_rules(1,L"background_color: 0xfff0cc;");
 	assert(GetRValue(ui.panel) > GetBValue(ui.panel) && ui.text == 0);
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	assert(ui.panel == RGB(237,237,237));
 	write_rules(0,L"foreground_color: 0x010203;\nbackground_color: 0x040506;\ncursor_color: 0x070809;\n"
@@ -3117,7 +3108,7 @@ static void editor_color_tests(void)
 	assert(colors);
 	for (int i = 0; i < sample.length; ++i) assert(colors[i] == 0);
 	destroy_document(&sample);
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	assert(foreground_color == RGB(1,2,3) && background_color == RGB(4,5,6));
 }
@@ -3125,26 +3116,26 @@ static void editor_color_tests(void)
 static void color_settings(void)
 {
 	init_settings(L"");
-	assert(wcsstr(settings[0].file, L"\\.tkeditor") && !settings[1].file[0]);
+	assert(wcsstr(settings_files[0].file, L"\\.tkeditor") && !settings_files[1].file[0]);
 	init_settings(L"C:\\project");
-	assert(!wcscmp(settings[1].file,L"C:\\project\\.tkeditor"));
+	assert(!wcscmp(settings_files[1].file,L"C:\\project\\.tkeditor"));
 	init_settings(L"");
 	wchar_t build_dir[MAX_PATH];
 	DWORD length = GetFullPathNameW(L"build",MAX_PATH,build_dir,NULL);
 	assert(length && length < MAX_PATH);
-	assert(GetTempFileNameW(build_dir, L"glb", 0, settings[0].file));
+	assert(GetTempFileNameW(build_dir, L"glb", 0, settings_files[0].file));
 	settings_watch_tests(build_dir);
-	assert(DeleteFileW(settings[0].file));
+	assert(DeleteFileW(settings_files[0].file));
 	check_settings();
-	assert(GetTempFileNameW(build_dir, L"glb", 0, settings[0].file));
-	assert(GetTempFileNameW(build_dir, L"loc", 0, settings[1].file));
-	assert(DeleteFileW(settings[1].file));
+	assert(GetTempFileNameW(build_dir, L"glb", 0, settings_files[0].file));
+	assert(GetTempFileNameW(build_dir, L"loc", 0, settings_files[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	assert(!ensure_global_settings());
 	Document generated = {0}, example = {0};
-	assert(!load_file(&generated,settings[0].file) && !generated.length);
-	assert(DeleteFileW(settings[0].file));
+	assert(!load_file(&generated,settings_files[0].file) && !generated.length);
+	assert(DeleteFileW(settings_files[0].file));
 	assert(!ensure_global_settings());
-	assert(!load_file(&generated,settings[0].file) && !load_file(&example,L".tkeditor.example"));
+	assert(!load_file(&generated,settings_files[0].file) && !load_file(&example,L".tkeditor.example"));
 	assert(generated.length && !wcscmp(generated.text,example.text));
 	check_settings();
 	assert(settings[0].colors.foreground.set && foreground_color == default_ink);
@@ -3157,7 +3148,7 @@ static void color_settings(void)
 	assert(!ui.mask && ui.panel == RGB(38,41,46) && ui.input == RGB(56,60,67));
 	assert(ui.text == RGB(235,239,245) && ui.muted == RGB(162,174,189));
 	assert(ui.selection == RGB(8,68,109) && ui.match == RGB(87,193,255));
-	assert(GetFileAttributesW(settings[1].file) == INVALID_FILE_ATTRIBUTES);
+	assert(GetFileAttributesW(settings_files[1].file) == INVALID_FILE_ATTRIBUTES);
 	destroy_document(&generated);
 	destroy_document(&example);
 	puts("Embedded global settings creation and existing file preservation passed");
@@ -3178,7 +3169,7 @@ static void color_settings(void)
 	assert(show_line_numbers && text_origin() == origin);
 	write_rules(1,L"show_line_numbers: maybe;");
 	assert(settings[1].error_line == 1 && show_line_numbers);
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	assert(!show_line_numbers);
 	write_rules(0,L"");
@@ -3221,7 +3212,7 @@ static void color_settings(void)
 	assert(!settings[1].error_line);
 	colors = highlight_line(&sample, 0, 0, 19,NULL);
 	assert(colors[0] == RGB(255,0,0) && colors[7] == RGB(0,0,255));
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	assert(!settings[1].count && highlight_line(&sample, 0, 0, 19,NULL)[7] == RGB(255,0,0));
 	destroy_document(&sample);
@@ -3251,7 +3242,7 @@ static void snippet_tests(void)
 	assert(results == 1 && !wcscmp(choices[matches[0].index]->body,L"local($1);"));
 	write_rules(1, L"\"snippet_print\": \"\"\"\nbroken");
 	assert(settings[1].error_line && results == 1);
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	assert(results == 1 && !wcscmp(choices[matches[0].index]->body,L"puts(\"$1\");"));
 	SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
@@ -3296,7 +3287,7 @@ static void snippet_tests(void)
 	SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
 	type_query(L"y");
 	assert(!snippet.count && !wcscmp(doc.text,L"xy:x"));
-	assert(DeleteFileW(settings[0].file));
+	assert(DeleteFileW(settings_files[0].file));
 	check_settings();
 	puts("Snippet settings, palette, linked fields and tab stops passed");
 }
@@ -3317,7 +3308,7 @@ static void settings_commands(void)
 	type_query(L"open local settings\r");
 	assert(!palette && !expected_message && !wcscmp(path, original));
 	assert(!wcscmp(doc.text,L"x# global") && doc.saved != doc.revision);
-	assert(GetFileAttributesW(settings[1].file) == INVALID_FILE_ATTRIBUTES);
+	assert(GetFileAttributesW(settings_files[1].file) == INVALID_FILE_ATTRIBUTES);
 	command(cmd_undo);
 	write_rules(1, L"# local\nadd_blacklist_file: \"*+\\.funcs\";");
 	assert(settings[1].error_line == 2 && !settings_errors());
@@ -3338,12 +3329,12 @@ static void settings_commands(void)
 	check_settings();
 	assert(!settings[1].error_line && !settings_errors() && !settings[1].conflicts);
 	assert(!wcscmp(doc.text,L"# local"));
-	assert(DeleteFileW(settings[0].file));
+	assert(DeleteFileW(settings_files[0].file));
 	expected_message = L"Global settings not found.";
 	command(cmd_global_settings);
 	assert(!expected_message && !wcscmp(doc.text,L"# local"));
-	assert(GetFileAttributesW(settings[0].file) == INVALID_FILE_ATTRIBUTES);
-	assert(DeleteFileW(settings[1].file));
+	assert(GetFileAttributesW(settings_files[0].file) == INVALID_FILE_ATTRIBUTES);
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	puts("Global and local settings commands passed");
 }
@@ -3621,13 +3612,13 @@ static void python_tests(void)
 		assert(wcsstr(doc.text,L"therelocalrecovered"));
 		close_python();
 		message_reply = IDOK;
-		assert(DeleteFileW(settings[1].file));
+		assert(DeleteFileW(settings_files[1].file));
 		check_settings();
 		doc.saved = doc.revision;
 		command(cmd_close);
 		assert(DeleteFileW(name));
 	}
-	assert(DeleteFileW(settings[0].file));
+	assert(DeleteFileW(settings_files[0].file));
 	check_settings();
 	puts(available ? "Python selection edits, context, hotkeys and program launch passed" :
 		"Python unavailable message passed, interpreter tests skipped");
@@ -3969,7 +3960,7 @@ static void rendering(void)
 		assert(SUCCEEDED(IDXGISwapChain_Present(gpu.swap, 0, 0)));
 	}
 	free(baseline);
-	assert(DeleteFileW(settings[1].file));
+	assert(DeleteFileW(settings_files[1].file));
 	check_settings();
 	SetFocus(NULL);
 	ID3D11Texture2D_Release(copy);
@@ -4005,7 +3996,7 @@ static void rendering(void)
 	puts("Caret frame stability and failed resize recovery passed");
 	frame_loop_tests();
 	font_size_tests();
-	assert(DeleteFileW(settings[0].file));
+	assert(DeleteFileW(settings_files[0].file));
 	check_settings();
 	assert(!highlight_line(&doc, 0, 0, 1,NULL));
 	assert(tab_width == default_tab_width);

@@ -64,6 +64,9 @@ typedef struct {
 	FILETIME modified;
 	DWORD size;
 	BOOL present, dirty;
+} SettingsFile;
+
+typedef struct {
 	Keymap keys;
 	int *conflicts, conflict_rows;
 	InheritedConflict *inherited;
@@ -82,7 +85,9 @@ typedef struct {
 	int snippet_count;
 } Settings;
 
-static Settings settings[2]; // executable, then launch directory
+// The watcher keeps stable paths while the UI replaces compiled settings.
+static SettingsFile settings_files[2]; // executable, then launch directory
+static Settings settings[2];
 #include "settings_watch.h"
 
 static BOOL has_later_snippet(const Settings *s, int start, const Snippet *item)
@@ -128,14 +133,13 @@ static const Snippet *python_binding(UINT key)
 static void refresh_bindings(void)
 {
 	const Keymap *maps[] = {&defaults,&settings[0].keys,&settings[1].keys};
-	const Binding *chosen[cmd_count] = {0};
 	int layer[cmd_count] = {0};
 	memset(bound,0,sizeof(bound));
 	memset(shortcuts,0,sizeof(shortcuts));
 	for (int id = 1; id < cmd_count; ++id) {
 		for (int i = 1; i <= 2; ++i)
 			if (maps[i]->items[id].line) layer[id] = i;
-		const Binding *b = chosen[id] = &maps[layer[id]]->items[id];
+		const Binding *b = &maps[layer[id]]->items[id];
 		for (int i = 0; i < 2 && b->key[i]; ++i) {
 			UINT k = b->key[i];
 			BYTE *slot = &bound[HIWORD(k)][LOWORD(k)];
@@ -144,7 +148,7 @@ static void refresh_bindings(void)
 		}
 	}
 	for (int id = 1; id < cmd_count; ++id) {
-		const Binding *b = chosen[id];
+		const Binding *b = &maps[layer[id]]->items[id];
 		for (int i = 0; i < 2 && b->key[i]; ++i) {
 			UINT k = b->key[i];
 			if (bound[HIWORD(k)][LOWORD(k)] != id || python_binding(k)) continue;
@@ -154,46 +158,39 @@ static void refresh_bindings(void)
 	}
 }
 
-static void clear_conflicts(Settings *s)
+static void free_patterns(URegularExpression **rules, int count)
+{
+	for (int i = 0; i < count; ++i) uregex_close(rules[i]);
+	free(rules);
+}
+
+static void free_names(wchar_t **names, int count)
+{
+	if (!names) return;
+	for (int i = 0; i < count; ++i) free(names[i]);
+	free(names);
+}
+
+static void free_conflicts(Settings *s)
 {
 	free(s->conflicts);
-	s->conflicts = NULL;
-	s->conflict_rows = 0;
 	free(s->inherited);
-	s->inherited = NULL;
-	s->inherited_count = 0;
 }
 
 static void free_rules(Settings *s)
 {
-	clear_conflicts(s);
+	free_conflicts(s);
 	for (int i = 0; i < s->snippet_count; ++i) {
 		free(s->snippets[i].name);
 		free(s->snippets[i].body);
 		free(s->snippets[i].shortcut);
 	}
 	free(s->snippets);
-	s->snippets = NULL;
-	s->snippet_count = 0;
 	for (int i = 0; i < s->count; ++i) uregex_close(s->rules[i].regex);
 	free(s->rules);
-	s->rules = NULL;
-	s->count = 0;
-	s->colors = (ColorSettings){0};
-	for (int i = 0; i < s->symbol_count; ++i) uregex_close(s->symbols[i]);
-	free(s->symbols);
-	s->symbols = NULL;
-	s->symbol_count = 0;
+	free_patterns(s->symbols,s->symbol_count);
 	free_blacklist(&s->blacklist);
-	for (int i = 0; i < s->swap_count; ++i) free(s->swaps[i]);
-	free(s->swaps);
-	s->swaps = NULL;
-	s->swap_count = 0;
-	s->keys = (Keymap){0};
-	s->indentation_display_size = 0;
-	s->extend_comments = s->show_line_numbers = s->show_function_header = setting_inherit;
-	s->scroll_offset = s->cursor_smoothness = s->cursor_trail_duration = s->scroll_smoothness = (NumberSetting){0};
-	s->closing_brace_min_lines = (NumberSetting){0};
+	free_names(s->swaps,s->swap_count);
 }
 
 static wchar_t *spaces(wchar_t *p)
@@ -255,19 +252,6 @@ static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 		rule->regex = regex;
 		return *p == ':' && parse_color(p+1, &rule->color);
 	}
-	if (!wcsncmp(p,L"add_symbol",10)) {
-		p = spaces(p+10);
-		if (*p++ != ':') return FALSE;
-		p = spaces(p);
-		URegularExpression **rules = realloc(s->symbols,(s->symbol_count+1)*sizeof(*rules));
-		if (!rules) return FALSE;
-		s->symbols = rules;
-		URegularExpression *regex = parse_pattern(&p);
-		if (!regex) return FALSE;
-		rules[s->symbol_count++] = regex;
-		if (*p++ != ';' || *spaces(p)) return FALSE;
-		return TRUE;
-	}
 	wchar_t *key = p;
 	p += wcscspn(p,L" \t:");
 	wchar_t *end_key = p;
@@ -285,6 +269,15 @@ static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 		return parse_color(p,&color->value);
 	}
 	p = spaces(p);
+	if (!wcscmp(key,L"add_symbol")) {
+		URegularExpression **rules = realloc(s->symbols,(s->symbol_count+1)*sizeof(*rules));
+		if (!rules) return FALSE;
+		s->symbols = rules;
+		URegularExpression *regex = parse_pattern(&p);
+		if (!regex) return FALSE;
+		rules[s->symbol_count++] = regex;
+		return *p == ';' && !*spaces(p+1);
+	}
 	BoolSetting *toggle = NULL;
 	if (!wcscmp(key,L"extend_comments")) toggle = &s->extend_comments;
 	else if (!wcscmp(key,L"show_line_numbers")) toggle = &s->show_line_numbers;
@@ -503,8 +496,9 @@ static int parse_rules(Settings *next, Document *source, BOOL local)
 }
 
 // Keep the previous compiled rules until every line in this file is valid.
-static BOOL read_settings(Settings *s, Settings *next)
+static BOOL read_settings(int layer, Settings *next)
 {
+	SettingsFile *s = &settings_files[layer];
 	WIN32_FILE_ATTRIBUTE_DATA attr;
 	if (!*s->file) return FALSE;
 	if (!GetFileAttributesExW(s->file, GetFileExInfoStandard, &attr)) {
@@ -528,7 +522,7 @@ static BOOL read_settings(Settings *s, Settings *next)
 	}
 	s->dirty = FALSE;
 	if (!error) next->rules = calloc(source.count, sizeof(ColorRule));
-	next->error_line = parse_rules(next,&source,s == &settings[1]);
+	next->error_line = parse_rules(next,&source,layer == 1);
 	destroy_document(&source);
 	s->modified = attr.ftLastWriteTime;
 	s->size = attr.nFileSizeLow;
@@ -540,7 +534,7 @@ static void apply_settings(Settings *s, Settings *next)
 {
 	s->error_line = next->error_line;
 	if (s->error_line) {
-		clear_conflicts(s);
+		free_conflicts(s);
 		s->conflicts = next->conflicts;
 		s->conflict_rows = next->conflict_rows;
 		s->inherited = next->inherited;
@@ -551,32 +545,13 @@ static void apply_settings(Settings *s, Settings *next)
 		return;
 	}
 	free_rules(s);
-	s->keys = next->keys;
-	s->rules = next->rules;
-	s->colors = next->colors;
-	s->symbols = next->symbols;
-	s->symbol_count = next->symbol_count;
-	s->blacklist = next->blacklist;
-	s->swaps = next->swaps;
-	s->swap_count = next->swap_count;
-	s->count = next->count;
-	s->indentation_display_size = next->indentation_display_size;
-	s->scroll_offset = next->scroll_offset;
-	s->closing_brace_min_lines = next->closing_brace_min_lines;
-	s->cursor_smoothness = next->cursor_smoothness;
-	s->cursor_trail_duration = next->cursor_trail_duration;
-	s->scroll_smoothness = next->scroll_smoothness;
-	s->extend_comments = next->extend_comments;
-	s->show_line_numbers = next->show_line_numbers;
-	s->show_function_header = next->show_function_header;
-	s->snippets = next->snippets;
-	s->snippet_count = next->snippet_count;
+	*s = *next;
 }
 
 static void init_settings(const wchar_t *directory)
 {
 	const wchar_t filename[] = L".tkeditor";
-	wchar_t *global = settings[0].file, *local = settings[1].file;
+	wchar_t *global = settings_files[0].file, *local = settings_files[1].file;
 	DWORD n = GetModuleFileNameW(NULL, global, MAX_PATH);
 	wchar_t *leaf = n && n < MAX_PATH ? wcsrchr(global, '\\') : NULL;
 	if (leaf && leaf+1-global+_countof(filename) <= MAX_PATH)
@@ -627,7 +602,7 @@ static BOOL load_default_keys(void)
 
 static DWORD ensure_global_settings(void)
 {
-	const wchar_t *file = settings[0].file;
+	const wchar_t *file = settings_files[0].file;
 	if (!*file) return ERROR_BAD_PATHNAME;
 	if (GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES) return ERROR_SUCCESS;
 	DWORD error = GetLastError();
@@ -770,9 +745,7 @@ static const UINT *highlight_line(Document *d, int row, int start, int columns, 
 				int b = uregex_end(rule.regex, 0, &status)-start;
 				for (int j = max(a,0); j < min(b,count); ++j) line_colors[j] = rule.color;
 			}
-			// ICU borrows the subject. Edits can move the document buffer.
-			status = U_ZERO_ERROR;
-			uregex_setText(rule.regex, L"", 0, &status);
+			detach_text(rule.regex);
 		}
 	}
 	if (string.set || comment.set || extension)

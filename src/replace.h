@@ -49,12 +49,12 @@ static BOOL open_replace_file(FindRanges *r)
 	} else {
 		int expected = r->count, start, end;
 		r->count = 0;
-		UErrorCode status = U_ZERO_ERROR, reset = U_ZERO_ERROR;
+		UErrorCode status = U_ZERO_ERROR;
 		uregex_setText(finder.pattern,doc.text,doc.length,&status);
 		while (next_find_match(&start,&end,&status)) {
 			if (!add_range(r,start,end)) { status = U_MEMORY_ALLOCATION_ERROR; break; }
 		}
-		uregex_setText(finder.pattern,L"",0,&reset);
+		detach_text(finder.pattern);
 		if (status == U_MEMORY_ALLOCATION_ERROR) return report(ERROR_OUTOFMEMORY);
 		if (U_FAILURE(status)) {
 			MessageBoxW(window,L"Search exceeded regex limits.",L"tkeditor",MB_ICONWARNING);

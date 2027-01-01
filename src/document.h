@@ -198,7 +198,7 @@ static BOOL splice(Document *d, int a, int b, const wchar_t *s, int n)
 	int length = d->length - (b-a);
 	if (n > max_units - length) return FALSE;
 	length += n;
-	int first = row_of(d, a) + 1, tail = row_of(d, b) + 1;
+	int first = row_of(d,a)+1, tail = a == b ? first : row_of(d,b)+1;
 	int inserted = 0;
 	for (int i = 0; i < n; ++i) inserted += s[i] == '\n';
 	int count = first + inserted + d->count - tail;
@@ -231,8 +231,9 @@ static BOOL splice(Document *d, int a, int b, const wchar_t *s, int n)
 	if (delta)
 		for (int i = first + inserted; i < count; ++i) d->lines[i] += delta;
 	d->lines[0] = 0;
-	for (int i = 0; i < n; ++i)
-		if (s[i] == '\n') d->lines[first++] = a+i+1;
+	if (inserted)
+		for (int i = 0; i < n; ++i)
+			if (s[i] == '\n') d->lines[first++] = a+i+1;
 	d->count = count;
 	d->anchor = d->cursor = a+n;
 	return TRUE;
@@ -251,16 +252,22 @@ static BOOL init_document(Document *d, const wchar_t *text, int length)
 	return TRUE;
 }
 
-static BOOL replace_range(Document *d, int a, int b, const wchar_t *s, int n)
+// Build replacements directly in the undo record. The original document stays
+// available as a source until commit_edit, including for overlapping copies.
+static Edit *begin_edit(Document *d, int a, int b, long long size)
 {
-	if (a == b && !n) return TRUE;
-	if (n > max_units - (d->length - (b-a))) return FALSE;
+	if (size > max_units - (d->length - (b-a))) return NULL;
+	int n = (int)size;
 	Edit *e = malloc(sizeof(*e) + (b-a+n)*sizeof(wchar_t));
-	if (!e) return FALSE;
+	if (!e) return NULL;
 	*e = (Edit){d->undo, a, b-a, n, d->anchor, d->cursor, a+n, d->revision, d->serial+1, NULL};
 	wmemcpy(e->data, d->text+a, b-a);
-	if (n) wmemcpy(e->data+(b-a), s, n);
-	if (!splice(d, a, b, e->data+(b-a), n)) {
+	return e;
+}
+
+static BOOL commit_edit(Document *d, Edit *e)
+{
+	if (!splice(d,e->start,e->start+e->removed,e->data+e->removed,e->added)) {
 		free(e);
 		return FALSE;
 	}
@@ -268,6 +275,15 @@ static BOOL replace_range(Document *d, int a, int b, const wchar_t *s, int n)
 	d->undo = e;
 	d->revision = ++d->serial;
 	return TRUE;
+}
+
+static BOOL replace_range(Document *d, int a, int b, const wchar_t *s, int n)
+{
+	if (a == b && !n) return TRUE;
+	Edit *e = begin_edit(d,a,b,n);
+	if (!e) return FALSE;
+	if (n) wmemcpy(e->data+e->removed,s,n);
+	return commit_edit(d,e);
 }
 
 typedef struct {
@@ -287,9 +303,9 @@ static BOOL replace_many(Document *d, Change *changes, int count)
 		assert(c.a <= c.b && (!i || changes[i-1].b <= c.a));
 		size += c.length-(c.b-c.a);
 	}
-	if (size > max_units-(d->length-(end-start))) return FALSE;
-	wchar_t *text = malloc((size+1)*sizeof(*text));
-	if (!text) return FALSE;
+	Edit *e = begin_edit(d,start,end,size);
+	if (!e) return FALSE;
+	wchar_t *text = e->data+e->removed;
 	int from = start, out = 0;
 	for (int i = 0; i < count; ++i) {
 		Change c = changes[i];
@@ -301,9 +317,11 @@ static BOOL replace_many(Document *d, Change *changes, int count)
 		from = c.b;
 	}
 	assert(out == size);
-	BOOL ok = replace_range(d,start,end,text,out);
-	free(text);
-	return ok;
+	if (!size && start == end) {
+		free(e);
+		return TRUE;
+	}
+	return commit_edit(d,e);
 }
 
 static int compare_bookmarks(const void *a, const void *b)

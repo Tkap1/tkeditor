@@ -23,6 +23,14 @@ static void free_blacklist(Blacklist *list)
 	*list = (Blacklist){0};
 }
 
+// ICU borrows its subject. Release it before the buffer moves or is reused,
+// even if matching left an error in the caller's status.
+static void detach_text(URegularExpression *regex)
+{
+	UErrorCode status = U_ZERO_ERROR;
+	uregex_setText(regex,L"",0,&status);
+}
+
 static BOOL blacklisted(const Blacklist *list, const wchar_t *name, BOOL folder)
 {
 	if (!list) return FALSE;
@@ -36,9 +44,7 @@ static BOOL blacklisted(const Blacklist *list, const wchar_t *name, BOOL folder)
 		UErrorCode status = U_ZERO_ERROR;
 		uregex_setText(item->regex,name,-1,&status);
 		BOOL match = uregex_matches(item->regex,0,&status);
-		// The directory iterator reuses its filename buffer on the next entry.
-		UErrorCode reset = U_ZERO_ERROR;
-		uregex_setText(item->regex,L"",0,&reset);
+		detach_text(item->regex);
 		if (U_SUCCESS(status) && match) return TRUE;
 	}
 	return FALSE;

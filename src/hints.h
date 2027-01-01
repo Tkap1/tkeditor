@@ -103,7 +103,7 @@ static BOOL add_arguments(HintList *list, const Document *d, CToken name, CToken
 		int pos = (int)(args[i].s-d->text), row = row_of(d,pos);
 		if (row < list->first || row > list->last) continue;
 		ArgumentHint hint = {.name=name, .argument=i, .count=count,
-			.pos=pos, .row=row, .column=column_of(d,pos), .priority=LLONG_MAX, .trailing_comma=trailing};
+			.pos=pos, .row=row, .column=column_in_row(d,row,pos), .priority=LLONG_MAX, .trailing_comma=trailing};
 		if (!append_hint(list,hint)) return FALSE;
 	}
 	return TRUE;
@@ -262,14 +262,14 @@ static int hint_index(int pos)
 	return lo;
 }
 
-static int hint_offset(int pos)
+static int display_column(int row, int pos)
 {
-	if (!hints.count) return 0;
-	int row = row_of(&doc,pos), offset = 0;
+	int column = column_in_row(&doc,row,pos);
+	if (!hints.count) return column;
 	for (int i = hint_index(doc.lines[row]); i < hints.count && hints.items[i].pos <= pos; ++i)
 		if (hints.items[i].column >= left && (hints.items[i].pos < pos || hints.items[i].argument < hints.items[i].count))
-			offset += hints.items[i].width;
-	return offset;
+			column += hints.items[i].width;
+	return column;
 }
 
 static int text_position(int row, int column)

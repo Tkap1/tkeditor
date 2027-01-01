@@ -409,12 +409,14 @@ static BOOL palette_key(int key)
 	return TRUE;
 }
 
-static int scroll_input(Document *d, int cells)
+static int scroll_input(Document *d, int cells, int col)
 {
 	int *offset = d == &query ? &query_left : &replacement_left;
-	int col = column_of(d,d->cursor);
 	*offset = max(col-cells+1,min(*offset,col));
-	if (*offset) *offset = min(*offset,max(0,column_of(d,d->length)-cells+1));
+	if (*offset) {
+		int end = d->cursor == d->length ? col : column_of(d,d->length);
+		*offset = min(*offset,max(0,end-cells+1));
+	}
 	return *offset;
 }
 
@@ -533,7 +535,8 @@ static void paint_search(Layout p, int x)
 	int gutter = line_number_cells(d->count);
 	int width = p.cells-gutter;
 	if (width < 1) return;
-	int scroll = max(0,column_of(d,pos)-width/3);
+	int column = column_in_row(d,hit.row,pos);
+	int scroll = max(0,column-width/3);
 	for (int i = 0; i < p.context; ++i) {
 		int row = hit.row+i-p.context/2;
 		if (row < 0 || row >= d->count) continue;
@@ -547,7 +550,7 @@ static void paint_search(Layout p, int x)
 		int origin = x+gutter*cw;
 		paint_line(d,row,origin,line_y,scroll,width-1,pos,pos+hit.length,no_braces);
 		if (row == hit.row && !hit.length)
-			draw_quad(origin+(column_of(d,pos)-scroll)*cw,line_y,2,ch,accent,0);
+			draw_quad(origin+(column-scroll)*cw,line_y,2,ch,accent,0);
 	}
 }
 
@@ -608,15 +611,16 @@ static void paint_input(Layout p, Document *d, const wchar_t *hint, int y, doubl
 	rounded_box(p.x+pad,y,p.w-2*pad,p.row+pad,7,active ? ui.border : ui.thumb);
 	rounded_box(p.x+pad+1,y+1,p.w-2*pad-2,p.row+pad-2,6,ui.input);
 	y += (p.row+pad-gpu.ch)/2;
-	int offset = scroll_input(d,p.cells);
+	int cursor = column_of(d,d->cursor);
+	int offset = scroll_input(d,p.cells,cursor);
 	int start = position_at(d, 0, offset);
-	int col = column_of(d, d->cursor)-offset;
-	int anchor = column_of(d, d->anchor)-offset;
+	int col = cursor-offset;
+	int anchor = d->anchor == d->cursor ? col : column_of(d,d->anchor)-offset;
 	int a = max(0, min(anchor,col)), b = min(p.cells, max(anchor,col));
 	if (a < b) draw_quad(x+a*gpu.cw,y,(b-a)*gpu.cw,gpu.ch,ui.selection,0);
 	label(x,y,d->length ? d->text+start : hint,p.cells,d->length ? ui.text : ui.muted,NULL);
 	if (!active) return;
-	paint_cursor(&query_motion,col+offset,0,x,y,offset,p.cells-1,now,
+	paint_cursor(&query_motion,cursor,0,x,y,offset,p.cells-1,now,
 		reset_query_motion || !cursor_smoothness,GetFocus() == window,moving);
 	reset_query_motion = FALSE;
 }

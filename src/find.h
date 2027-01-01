@@ -69,8 +69,7 @@ static void free_find(void)
 {
 	stop_find_count();
 	if (finder.pattern) uregex_close(finder.pattern);
-	for (int i = 0; i < finder.count; ++i) free(finder.terms[i]);
-	free(finder.terms);
+	free_names(finder.terms,finder.count);
 	memset(&finder,0,sizeof(finder));
 }
 
@@ -264,9 +263,7 @@ static void find_in_document(BOOL first, BOOL backward)
 			next_find_match(&a,&b,&status);
 		}
 	}
-	// Release ICU's reference before the next edit can reallocate the buffer.
-	UErrorCode reset = U_ZERO_ERROR;
-	uregex_setText(finder.pattern,L"",0,&reset);
+	detach_text(finder.pattern);
 	if (U_FAILURE(status) || a < 0) {
 		if (!palette) show_palette(find_palette);
 		finder.message = U_FAILURE(status) ? L"Search exceeded regex limits" : L"0 matches";

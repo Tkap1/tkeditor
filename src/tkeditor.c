@@ -90,9 +90,8 @@ static int visible_columns(void)
 
 static int pinned_header(int row, int first);
 
-static void reveal_row(void)
+static void reveal_row(int row)
 {
-	int row = row_of(&doc, doc.cursor);
 	top = max(row-last_slot, min(row-first_slot, top));
 	if (row == top && pinned_header(row,top) >= 0) --top;
 }
@@ -104,7 +103,7 @@ static void update_scroll_limits(void)
 	first_slot = (int)(middle*scroll_offset + 0.5);
 	last_slot = rows-1 - (int)((rows-1-middle)*scroll_offset + 0.5);
 	top = max(-first_slot, top);
-	if (scroll_offset) reveal_row();
+	if (scroll_offset) reveal_row(row_of(&doc,doc.cursor));
 }
 
 static UINT selection_color = RGB(45,76,114);
@@ -130,14 +129,14 @@ static void check_settings(void)
 {
 	Settings next[2] = {0};
 	BOOL changed[2];
-	for (int i = 0; i < 2; ++i) changed[i] = read_settings(&settings[i],&next[i]);
+	for (int i = 0; i < 2; ++i) changed[i] = read_settings(i,&next[i]);
 	if (!changed[0] && !changed[1]) return;
 	// Retry a rejected pair together. Either side may have released the key.
 	if (settings[0].inherited_count || settings[1].inherited_count) {
 		for (int i = 0; i < 2; ++i) {
 			if (changed[i] || !settings[i].error_line) continue;
-			settings[i].dirty = TRUE;
-			changed[i] = read_settings(&settings[i],&next[i]);
+			settings_files[i].dirty = TRUE;
+			changed[i] = read_settings(i,&next[i]);
 		}
 	}
 	BOOL global = changed[0] && !next[0].error_line;
@@ -208,7 +207,7 @@ static void startup_settings(void)
 		wchar_t warning[272];
 		settings_warning(i,warning,_countof(warning));
 		size_t used = wcslen(message);
-		swprintf_s(message+used,_countof(message)-used,L"Skipped %s\n%s\n\n",settings[i].file,warning);
+		swprintf_s(message+used,_countof(message)-used,L"Skipped %s\n%s\n\n",settings_files[i].file,warning);
 	}
 	if (*message) {
 		wcscat_s(message,_countof(message),L"Fix the conflicting shortcuts and save to reload settings.");
@@ -218,9 +217,10 @@ static void startup_settings(void)
 
 static void reveal(void)
 {
-	int col = column_of(&doc, doc.cursor);
+	int row = row_of(&doc,doc.cursor);
+	int col = column_in_row(&doc,row,doc.cursor);
 	int columns = visible_columns();
-	reveal_row();
+	reveal_row(row);
 	left = max(col-columns+1, min(col, left));
 	reset_blink();
 }
@@ -364,25 +364,28 @@ static void paint_cursor(CaretMotion *m, int column, int row, int origin, double
 
 static int motion_count;
 
-static void draw_caret(int pos, int origin, int y, int columns)
+static void draw_caret(int row, int pos, int origin, int y, int columns)
 {
 	if (motion_count || palette || !blink || GetFocus() != window) return;
-	int x = column_of(&doc,pos)+hint_offset(pos)-left;
+	int x = display_column(row,pos)-left;
 	paint_cursor_point(x,y,origin,columns,FALSE);
 }
 
-static int paint_carets(int i, int begin, int end, int origin, int y, int columns)
+static int paint_carets(int i, int row, int end, int origin, int y, int columns)
 {
+	int begin = doc.lines[row];
 	while (i < caret_count) {
 		Caret c = carets[i];
 		int a = min(c.anchor,c.pos), b = max(c.anchor,c.pos);
 		if (a > end) break;
 		if (a < b && b > begin) {
-			int lo = max(0,column_of(&doc,max(a,begin))+hint_offset(max(a,begin))-left);
-			int hi = min(columns+1,column_of(&doc,min(b,end))+hint_offset(min(b,end))+(b > end)-left);
+			int lo = display_column(row,max(a,begin))-left;
+			int hi = display_column(row,min(b,end))+(b > end)-left;
+			lo = max(0,lo);
+			hi = min(columns+1,hi);
 			if (hi > lo) draw_quad(origin+lo*gpu.cw,y,(hi-lo)*gpu.cw,gpu.ch,selection_color,0);
 		}
-		if (c.pos >= begin && c.pos <= end) draw_caret(c.pos,origin,y,columns);
+		if (c.pos >= begin && c.pos <= end) draw_caret(row,c.pos,origin,y,columns);
 		if (b > end) break;
 		++i;
 	}
@@ -544,8 +547,8 @@ static void paint_moving_carets(double now, double view, int origin, int columns
 		CaretMotion *m = &cursor_motion[i];
 		if (changed || m->pos != pos) {
 			m->pos = pos;
-			m->column = column_of(&doc,pos);
 			m->row = row_of(&doc,pos);
+			m->column = column_in_row(&doc,m->row,pos);
 		}
 		paint_cursor(m,m->column,m->row,origin,tab_height()+pad-view*gpu.ch,
 			left,columns,now,reset,visible,moving);
@@ -607,7 +610,7 @@ static void paint_tabs(int width)
 static const Settings *settings_errors(void)
 {
 	for (int i = 0; i < 2; ++i)
-		if ((settings[i].error_line > 0 || settings[1-i].inherited_count) && !_wcsicmp(settings[i].file,path))
+		if ((settings[i].error_line > 0 || settings[1-i].inherited_count) && !_wcsicmp(settings_files[i].file,path))
 			return &settings[i];
 	return NULL;
 }
@@ -754,7 +757,7 @@ static void paint_brace_label(int row, int end, int origin, int y, int columns)
 	if (doc.text[p] == ';' || doc.text[p] == ',') ++p;
 	while (p < end && doc.text[p] <= ' ') ++p;
 	if (p != end) return;
-	int col = column_of(&doc,end)-left+2;
+	int col = column_in_row(&doc,row,end)-left+2;
 	if (col < 2 || col >= columns) return;
 	int open = cached_brace(close);
 	if (open < 0) return;
@@ -850,7 +853,7 @@ static BOOL paint(int width, int height)
 			draw_quad(right, y, cw, ch, ink, '0'+n%10);
 		}
 		int begin = doc.lines[row];
-		if (caret_count) caret = paint_carets(caret,begin,end,origin,y,columns);
+		if (caret_count) caret = paint_carets(caret,row,end,origin,y,columns);
 		int p = paint_line(&doc,row,origin,y,left,columns,a,b,pair);
 		if ((conflict || message) && p == end) {
 			wchar_t note[48];
@@ -858,20 +861,20 @@ static BOOL paint(int width, int height)
 				swprintf_s(note,_countof(note),L"Shortcut conflicts with line %d",conflict);
 				message = note;
 			}
-			int col = max(0,column_of(&doc,end)-left+2);
+			int col = max(0,column_in_row(&doc,row,end)-left+2);
 			if (col < columns) draw_label(0,origin+col*cw,y,message,columns-col,ink,NULL);
 		} else if (p == end) paint_brace_label(row,end,origin,y,columns);
 		while (stop < snippet.count && snippet.stops[stop].pos <= end) {
 			Stop field = snippet.stops[stop++];
 			if (field.pos < begin || field.pos > p) continue;
-			int x = column_of(&doc, field.pos)+hint_offset(field.pos)-left;
+			int x = display_column(row,field.pos)-left;
 			int right_pos = min(end,field.pos+field.length);
-			int right_col = field.length ? column_of(&doc,right_pos)+hint_offset(right_pos)-left : x+1;
+			int right_col = field.length ? display_column(row,right_pos)-left : x+1;
 			int lo = max(0,x), hi = min(columns+1,right_col);
 			UINT color = field.id == snippet.stops[snippet.active].id ? RGB(118,216,232) : RGB(100,125,155);
 			if (hi > lo) draw_quad(origin+lo*cw, y+ch-2, (hi-lo)*cw, 2, color, 0);
 		}
-		if (!caret_count && row == caret_row) draw_caret(doc.cursor,origin,y,columns);
+		if (!caret_count && row == caret_row) draw_caret(row,doc.cursor,origin,y,columns);
 	}
 	if (motion_count) paint_moving_carets(now,view,origin,columns,reset_cursors,&moving);
 	draw_quad(origin-pad, 0, 1, height, RGB(43,50,62), 0);
@@ -948,8 +951,8 @@ static BOOL choose_file(wchar_t *name, BOOL save)
 
 static int remap_position(const Document *next, int pos)
 {
-	int row = min(row_of(&doc, pos), next->count-1);
-	return position_at(next, row, column_of(&doc, pos));
+	int row = row_of(&doc,pos);
+	return position_at(next,min(row,next->count-1),column_in_row(&doc,row,pos));
 }
 
 #include "bookmarks.h"
@@ -1666,7 +1669,7 @@ static void command(int id)
 		break;
 	case cmd_global_settings: case cmd_local_settings: {
 		BOOL local = id == cmd_local_settings;
-		const wchar_t *file = settings[local && !shared_settings].file;
+		const wchar_t *file = settings_files[local && !shared_settings].file;
 		if (local && !*root)
 			MessageBoxW(window, L"Launch the editor with a file or directory to use local settings.",
 				L"Open Local Settings", MB_OK | MB_ICONINFORMATION);
@@ -1953,7 +1956,8 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 			}
 			if (down && palette == replace_palette) focus_replacement(y >= p.y+2*pad+p.row+pad/2);
 			x -= p.x+2*pad;
-			offset = scroll_input(active_document(),p.cells);
+			Document *input = active_document();
+			offset = scroll_input(input,p.cells,column_of(input,input->cursor));
 			row = 0;
 		} else {
 			if (down && y < tab_height()) {
@@ -2017,7 +2021,7 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 	case search_finished: if (worker) poll_search(); return 0;
 	case python_finished: finish_python(); return 0;
 	case settings_changed:
-		if (w == 1 || w == 2) settings[w-1].dirty = TRUE;
+		if (w == 1 || w == 2) settings_files[w-1].dirty = TRUE;
 		check_settings();
 		return 0;
 	case WM_TIMER:

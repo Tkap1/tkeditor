@@ -88,8 +88,6 @@ static int compare_hits(const void *a, const void *b)
 	return x->score == y->score ? compare_locations(a,b) : y->score-x->score;
 }
 
-static void free_names(wchar_t **names, int count);
-
 static void forget_results(SearchHistory *old)
 {
 	free_index(&old->index);
@@ -313,12 +311,6 @@ static void scan_text(SearchFile *out, int file, const Document *d, URegularExpr
 	}
 }
 
-static void free_patterns(URegularExpression **rules, int count)
-{
-	for (int i = 0; i < count; ++i) uregex_close(rules[i]);
-	free(rules);
-}
-
 // Each worker owns its ICU match state, independent of settings reloads.
 static URegularExpression **copy_patterns(URegularExpression **src, int count)
 {
@@ -348,8 +340,7 @@ static void scan_document(SearchFile *file, int i, const Document *d, URegularEx
 	if (!rules) { scan_text(file,i,d,NULL); return; }
 	for (int r = 0; r < scan.rule_count && !scan.cancel && !file->failed; ++r) {
 		scan_text(file,i,d,rules[r]);
-		UErrorCode status = U_ZERO_ERROR;
-		uregex_setText(rules[r],L"",0,&status);
+		detach_text(rules[r]);
 	}
 	if (!scan.symbols || !file->count || scan.cancel || file->failed) return;
 	// Retain just the matched strings, even for files too large to cache.
@@ -382,8 +373,7 @@ static void scan_find_matches(SearchFile *file, int i, const Document *d, URegul
 		if (read_find_match(d,pattern,scan.options,&a,&b,&status)) ++scan.ranges[i].count;
 	}
 	if (U_FAILURE(status)) file->failed = TRUE;
-	status = U_ZERO_ERROR;
-	uregex_setText(pattern,L"",0,&status);
+	detach_text(pattern);
 }
 
 static DWORD WINAPI scan_files(void *arg)
@@ -470,13 +460,6 @@ static void rank_hits(void)
 			scan.restored = (int)(found-scan.hits);
 		}
 	}
-}
-
-static void free_names(wchar_t **names, int count)
-{
-	if (!names) return;
-	for (int i = 0; i < count; ++i) free(names[i]);
-	free(names);
 }
 
 static void collect_symbols(SearchFile *items, int count)
