@@ -2724,15 +2724,65 @@ static void comment_extensions(void)
 	write_rules(0,L"");
 	assert(extend_comments && paint(400,200) && !gpu.used);
 	// Five characters, one visual space, then dashes in cells 6 through 11.
-	paint_line(&sample,0,0,0,0,11,0,0);
+	paint_line(&sample,0,0,0,0,11,0,0,no_braces);
 	assert(gpu.used == 4+6 && gpu.batch[4].color == (foreground_color | 0xff000000u));
 	assert(gpu.keys[1+'-'%1023] == '-'+1);
 	flush_batch();
-	paint_line(&sample,0,0,0,12,11,0,0);
+	paint_line(&sample,0,0,0,12,11,0,0,no_braces);
 	assert(gpu.used == 12 && !wcscmp(sample.text,source) && sample.revision == sample.saved);
 	flush_batch();
 	destroy_document(&sample);
 	puts("Visual comment extensions, syntax, horizontal scrolling and overrides passed");
+}
+
+static void check_brace_pair(int open, int close)
+{
+	assert(doc.text[open] == '{' && doc.text[close] == '}');
+	for (int side = 0; side <= 1; ++side) {
+		doc.cursor = open+side;
+		BracePair pair = caret_braces();
+		assert(pair.at == open && pair.match == close);
+		doc.cursor = close+side;
+		pair = caret_braces();
+		assert(pair.at == close && pair.match == open);
+	}
+}
+
+static void brace_pair_tests(void)
+{
+	Document saved = doc;
+	const wchar_t source[] = L"{\n\t{\n\t\t\"}\" // {\n\t\t/* }\n\t\t{ */\n\t}\n}\n{ { } }\n} {";
+	assert(init_document(&doc,source,_countof(source)-1));
+	++document_id;
+	assert(!closing_brace_min_lines);
+	check_brace_pair(0,doc.lines[6]);
+	check_brace_pair(doc.lines[1]+1,doc.lines[5]+1);
+	BracePair pair = caret_braces();
+	assert(paint(400,200) && !gpu.used);
+	for (int row = 1; row <= 5; row += 4) {
+		paint_line(&doc,row,0,0,1,20,0,0,pair);
+		assert(gpu.used == 2 && gpu.batch[1].color == (RGB(255,215,120) | 0xff000000u));
+		flush_batch();
+	}
+	int start = doc.lines[7];
+	check_brace_pair(start,start+6);
+	check_brace_pair(start+2,start+4);
+	for (int i = doc.lines[2]; i < doc.lines[5]; ++i)
+		if (doc.text[i] == '{' || doc.text[i] == '}') assert(cached_brace(i) < 0);
+	assert(cached_brace(doc.lines[8]) < 0 && cached_brace(doc.length-1) < 0);
+	doc.cursor = doc.length;
+	assert(caret_braces().match < 0);
+	assert(replace_range(&doc,doc.length,doc.length,L" }",2));
+	check_brace_pair(doc.length-3,doc.length-1);
+	const wchar_t notes[] = L"I'm // { text }";
+	assert(replace_range(&doc,0,doc.length,notes,_countof(notes)-1));
+	assert(cached_brace(7) < 0);
+	doc.comments = plain_text;
+	check_brace_pair(7,doc.length-1);
+	destroy_document(&doc);
+	doc = saved;
+	++document_id;
+	puts("Matching brace highlights, both caret sides, nesting and edits passed");
 }
 
 static void brace_label_tests(void)
@@ -2746,9 +2796,9 @@ static void brace_label_tests(void)
 	assert(!closing_brace_min_lines);
 	write_rules(0,L"closing_brace_min_lines: 5;");
 	assert(closing_brace_min_lines == 5 && paint(400,200) && !gpu.used);
-	assert(cached_open_brace(5) < 0 && cached_open_brace(9) < 0);
-	assert(cached_open_brace(11) == doc.lines[10]+6 && cached_open_brace(12) == doc.lines[10]+2);
-	assert(cached_open_brace(15) == doc.lines[14]+7);
+	assert(cached_brace(first_nonblank(&doc,5)) < 0 && cached_brace(doc.lines[9]) < 0);
+	assert(cached_brace(doc.lines[11]) == doc.lines[10]+6 && cached_brace(doc.lines[12]) == doc.lines[10]+2);
+	assert(cached_brace(doc.lines[15]) == doc.lines[14]+7);
 	paint_brace_label(7,line_end(&doc,7),0,0,30);
 	assert(gpu.used == 9 && gpu.batch[0].color == (ui.muted | 0xff000000u)); // if(hello)
 	flush_batch();
@@ -2774,7 +2824,7 @@ static void brace_label_tests(void)
 	check_settings();
 	assert(closing_brace_min_lines == 5);
 	assert(replace_range(&doc,doc.lines[1],doc.lines[1]+1,L" ",1));
-	assert(cached_open_brace(8) < 0);
+	assert(cached_brace(doc.lines[8]) < 0);
 	write_rules(0,L"");
 	assert(!closing_brace_min_lines);
 	destroy_document(&doc);
@@ -3040,6 +3090,7 @@ static void color_settings(void)
 	quick_swap_tests();
 	syntax_colors();
 	comment_extensions();
+	brace_pair_tests();
 	brace_label_tests();
 	int origin = text_origin(), columns = visible_columns();
 	write_rules(0,L"show_line_numbers: false;");
@@ -3692,7 +3743,7 @@ static void rendering(void)
 		background_color = light ? 0xffffff : 0;
 		foreground_color = light ? 0 : 0xffffff;
 		draw_quad(x,sample_y,gpu.cw,gpu.ch,background_color,0);
-		paint_line(&glyph,0,x,sample_y,0,1,0,0);
+		paint_line(&glyph,0,x,sample_y,0,1,0,0,no_braces);
 	}
 	background_color = old_bg;
 	foreground_color = old_fg;

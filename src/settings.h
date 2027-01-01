@@ -654,7 +654,10 @@ static int skip_quoted(const wchar_t *text, int i, int length)
 	return i;
 }
 
-typedef struct { int depth, minimum, target, opening; } BraceScan;
+typedef struct {
+	int depth, minimum, target, opening;
+	const wchar_t *anchor, *closing;
+} BraceScan;
 
 // Consume one token at a time so delimiters inside a token have no effect.
 // Only block comments carry over to the next physical line.
@@ -673,17 +676,25 @@ static BOOL scan_syntax(const wchar_t *text, int length, CommentStyle style, BOO
 			block = i >= length;
 			if (!block) i = min(i+2,length);
 			comment_end = i;
-		} else if (text[i] == marker[0] && (!marker[1] || text[i+1] == marker[1])) {
+		} else if (style != plain_text && text[i] == marker[0] && (!marker[1] || text[i+1] == marker[1])) {
 			comment_end = i = length;
-		} else if (text[i] == '"' || text[i] == '\'') {
+		} else if (style != plain_text && (text[i] == '"' || text[i] == '\'')) {
 			color = string;
 			i = skip_quoted(text,i,length);
 		} else {
 			if (braces) {
+				// Only a brace outside a comment or string can start a match.
+				if (text+i == braces->anchor) {
+					braces->anchor = NULL;
+					if (text[i] == '}') break; // Match against the prefix of this line.
+					braces->depth = 0;
+					braces->closing = NULL;
+				}
 				if (text[i] == '{') {
 					if (braces->depth++ == braces->target) braces->opening = i;
 				} else if (text[i] == '}') {
 					--braces->depth;
+					if (!braces->depth && !braces->closing) braces->closing = text+i;
 					braces->minimum = min(braces->minimum,braces->depth);
 				}
 			}
@@ -703,7 +714,7 @@ static BOOL scan_syntax(const wchar_t *text, int length, CommentStyle style, BOO
 // Cache the outgoing state of each line lazily, including lines above the viewport.
 static BOOL in_block_comment(Document *d, int row)
 {
-	if (d->comments == hash_comments || d->comments == dash_comments) return FALSE;
+	if (d->comments != slash_comments && d->comments != sql_comments) return FALSE;
 	if (row > d->scan_capacity) {
 		BYTE *states = realloc(d->block_comments,d->line_capacity);
 		if (!states) return FALSE;

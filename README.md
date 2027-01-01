@@ -510,6 +510,10 @@ When the primary caret is inside a function and its declaration scrolls above th
 
 The editor looks back through enclosing indentation levels for a name and a parameter list followed by `{` or `:`. A declaration with a return type or keyword takes priority over nested blocks like `for_enum(i, Kind) {`. If all candidates have bare names, the outermost one wins. The editor handles braces on the next line and folds multiline parameters onto one display row. This heuristic can miss unusual declarations or inconsistently indented bodies. It skips `.txt` files.
 
+### Matching braces
+
+Put the primary caret immediately before or after `{` or `}` to highlight both braces in the editor. When two braces touch, the one to the left takes priority. Matching ignores strings and comments in code and treats braces literally in `.txt` files. Unmatched braces stay unchanged. Highlighting works even when closing brace labels are disabled.
+
 ### Closing brace labels
 
 Set `closing_brace_min_lines: 10;` in the global or local `.tkeditor` file to show a muted label beside a closing brace when the two brace line numbers differ by **at least 10**. The default `0` disables labels. A local zero also disables a global setting.

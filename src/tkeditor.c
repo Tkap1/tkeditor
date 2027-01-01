@@ -285,7 +285,10 @@ static void center_selection(int start, int end)
 #include "hints.h"
 static void draw_label(UINT mask, int x, int y, const wchar_t *s, int cells, UINT color, const BYTE *hits);
 static int word_class(const Document *d, int pos);
-static int paint_line(Document *d, int row, int origin, int y, int scroll, int columns, int a, int b)
+typedef struct { int at, match; } BracePair;
+static const BracePair no_braces = {-1,-1};
+
+static int paint_line(Document *d, int row, int origin, int y, int scroll, int columns, int a, int b, BracePair pair)
 {
 	int cw = gpu.cw, ch = gpu.ch;
 	int end = line_end(d,row), col = 0;
@@ -316,7 +319,12 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 				}
 				UINT key = c | mask;
 				if (IS_HIGH_SURROGATE(c)) key |= (UINT)d->text[p+1] << 16;
-				draw_quad(x, y, cw, ch, colors ? colors[p-first] : foreground_color, key);
+				UINT ink = colors ? colors[p-first] : foreground_color;
+				if (p == pair.at || p == pair.match) {
+					ink = mask ? RGB(119,59,0) : RGB(255,215,120);
+					draw_quad(x,y,cw,ch,tint_background(ink,24),0);
+				}
+				draw_quad(x, y, cw, ch, ink, key);
 			}
 		}
 		col = next;
@@ -643,24 +651,46 @@ static int pinned_header(int row, int first)
 	return begin < doc.lines[first] ? begin : -1;
 }
 
-// Walk backwards by line, scanning each line forwards to skip quotes and comments.
-static int matching_open_brace(Document *d, int row)
+static BOOL scan_braces(const Document *d, int start, int length, BOOL block, BraceScan *b)
 {
-	if (in_block_comment(d,row)) return -1;
-	int pending = 0;
-	while (row > 0) {
-		int start = d->lines[--row], length = line_end(d,row)-start;
+	return scan_syntax(d->text+start,length,d->comments,block,0,(TextColor){0},(TextColor){0},NULL,b);
+}
+
+// Scan the anchor line first, including its lexical context and any same-line pair.
+static int matching_brace(Document *d, int pos)
+{
+	assert(d->text[pos] == '{' || d->text[pos] == '}');
+	int row = row_of(d,pos), start = d->lines[row];
+	BOOL block = in_block_comment(d,row);
+	BraceScan b = {.anchor=d->text+pos};
+	BOOL next = scan_braces(d,start,line_end(d,row)-start,block,&b);
+	if (b.anchor) return -1;
+	if (d->text[pos] == '{') {
+		while (!b.closing && ++row < d->count) {
+			start = d->lines[row];
+			next = scan_braces(d,start,line_end(d,row)-start,next,&b);
+		}
+		return b.closing ? (int)(b.closing-d->text) : -1;
+	}
+
+	// Walk backwards by line, scanning each line forwards to skip quotes and comments.
+	int pending = 0, anchor_row = row;
+	for (; row >= 0; --row) {
+		start = d->lines[row];
+		int length = (row == anchor_row ? pos : line_end(d,row))-start;
 		const wchar_t *s = d->text+start;
-		if (!wmemchr(s,'{',length) && !wmemchr(s,'}',length)) continue;
-		BOOL block = in_block_comment(d,row);
-		BraceScan b = {0};
-		scan_syntax(s,length,d->comments,block,0,(TextColor){0},(TextColor){0},NULL,&b);
+		if (row != anchor_row) {
+			if (!wmemchr(s,'{',length) && !wmemchr(s,'}',length)) continue;
+			block = in_block_comment(d,row);
+			b = (BraceScan){0};
+			scan_braces(d,start,length,block,&b);
+		}
 		int target = b.depth-pending-1;
 		if (target >= b.minimum) {
 			// Multiple levels on one line may require a different opening than depth zero.
 			if (target) {
 				b = (BraceScan){.target=target};
-				scan_syntax(s,length,d->comments,block,0,(TextColor){0},(TextColor){0},NULL,&b);
+				scan_braces(d,start,length,block,&b);
 			}
 			assert(s[b.opening] == '{');
 			return start+b.opening;
@@ -671,9 +701,9 @@ static int matching_open_brace(Document *d, int row)
 }
 
 // Keep recent matches across redraws without allocating an index for the file.
-static int cached_open_brace(int row)
+static int cached_brace(int pos)
 {
-	static struct { int line, pos; } braces[64];
+	static struct { int key, match; } braces[64];
 	static UINT id;
 	static unsigned long long revision;
 	static CommentStyle style;
@@ -683,12 +713,23 @@ static int cached_open_brace(int row)
 		revision = doc.revision;
 		style = doc.comments;
 	}
-	int slot = row % _countof(braces);
-	if (braces[slot].line != row+1) {
-		braces[slot].line = row+1;
-		braces[slot].pos = matching_open_brace(&doc,row);
+	int slot = pos % _countof(braces);
+	if (braces[slot].key != pos+1) {
+		braces[slot].key = pos+1;
+		braces[slot].match = matching_brace(&doc,pos);
 	}
-	return braces[slot].pos;
+	return braces[slot].match;
+}
+
+static BracePair caret_braces(void)
+{
+	// Prefer the brace immediately before the caret when two pairs touch.
+	for (int pos = max(0,doc.cursor-1); pos <= doc.cursor; ++pos) {
+		if (doc.text[pos] != '{' && doc.text[pos] != '}') continue;
+		int match = cached_brace(pos);
+		if (match >= 0) return (BracePair){pos,match};
+	}
+	return no_braces;
 }
 
 static void draw_context(int begin, int end, int x, int y, int columns, UINT background, UINT color)
@@ -715,7 +756,7 @@ static void paint_brace_label(int row, int end, int origin, int y, int columns)
 	if (p != end) return;
 	int col = column_of(&doc,end)-left+2;
 	if (col < 2 || col >= columns) return;
-	int open = cached_open_brace(row);
+	int open = cached_brace(close);
 	if (open < 0) return;
 	int line = row_of(&doc,open);
 	if (row-line < closing_brace_min_lines) return;
@@ -775,6 +816,7 @@ static BOOL paint(int width, int height)
 	int cw = gpu.cw, ch = gpu.ch;
 	int origin = text_origin(), columns = visible_columns();
 	int caret_row = row_of(&doc, doc.cursor), stop = 0, caret = 0;
+	BracePair pair = palette ? no_braces : caret_braces();
 	const Settings *errors = settings_errors();
 	if (caret_count) a = b = 0;
 	int first = (int)floor(view);
@@ -809,7 +851,7 @@ static BOOL paint(int width, int height)
 		}
 		int begin = doc.lines[row];
 		if (caret_count) caret = paint_carets(caret,begin,end,origin,y,columns);
-		int p = paint_line(&doc,row,origin,y,left,columns,a,b);
+		int p = paint_line(&doc,row,origin,y,left,columns,a,b,pair);
 		if ((conflict || message) && p == end) {
 			wchar_t note[48];
 			if (conflict) {

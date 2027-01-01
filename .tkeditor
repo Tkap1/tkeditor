@@ -10,6 +10,8 @@ closing_brace_min_lines: 3;
 
 # One ICU regular expression per line. Later matches override earlier ones.
 # Use null to restore the default text color.
+"// vvv+.*?vvv+": 0x00CC00;
+"// \^\^\^+.*?\^\^\^+": 0x00CC00;
 string: 0xCE9178;
 comment: 0x00CC00;
 extend_comments: true;
