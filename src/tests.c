@@ -545,6 +545,14 @@ static void indentation_jumps(void)
 		press_ctrl(to < from ? '8' : '9',FALSE);
 		assert(doc.cursor == doc.lines[to]+offset && doc.anchor == doc.cursor);
 	}
+	goal = -1;
+	move_caret(&doc,doc.lines[6],FALSE);
+	press_ctrl('7',FALSE);
+	assert(doc.cursor == doc.lines[4] && doc.anchor == doc.cursor);
+	press_ctrl('7',FALSE);
+	assert(doc.cursor == doc.lines[2]);
+	press_ctrl('7',FALSE);
+	assert(doc.cursor == doc.lines[2]);
 	int width = tab_width;
 	tab_width = 4;
 	const wchar_t mixed[] = L"\tabcd\r\n\t\nouter\n\t\tdeep\n    x\n\tabcd";
@@ -563,7 +571,12 @@ static void indentation_jumps(void)
 	assert(caret_count == 2);
 	press_ctrl('8',FALSE);
 	assert(caret_count == 2 && carets[0].pos == line_end(&doc,0) && carets[1].pos == line_end(&doc,4));
+	press_ctrl('7',FALSE);
+	assert(caret_count == 2 && carets[0].pos == line_end(&doc,0) && carets[1].pos == line_end(&doc,2));
 	press_key(VK_ESCAPE,FALSE,FALSE);
+	move_caret(&doc,line_end(&doc,3),FALSE);
+	press_ctrl('7',FALSE);
+	assert(doc.cursor == line_end(&doc,2));
 	tab_width = width;
 	puts("Exact indentation jumps, whitespace, mixed tabs and multiple cursors passed");
 }
