@@ -740,7 +740,7 @@ static void replace_tests(void)
 	type_query(L"longer");
 	press_ctrl('Z',FALSE);
 	assert(!wcscmp(replace_input.text,L"longe") && !wcscmp(query.text,L"foo"));
-	press_ctrl('Y',FALSE);
+	press_ctrl('Z',TRUE);
 	press_key(VK_TAB,FALSE,TRUE);
 	assert(active_document() == &query && !wcscmp(replace_input.text,L"longer"));
 	assert(paint(400,200) && finder.matches == 3 && doc.cursor == 11);
@@ -1130,9 +1130,9 @@ static void multiple_cursors(void)
 		assert(carets[i].anchor == line_end(&doc,i));
 		assert(carets[i].pos == carets[i].anchor-1);
 	}
-	press_ctrl('Y',FALSE);
+	press_ctrl('Z',TRUE);
 	assert(caret_count == 3 && carets[0].pos == carets[0].anchor);
-	press_ctrl('Y',FALSE);
+	press_ctrl('Z',TRUE);
 	assert(!wcscmp(doc.text,sample) && caret_count == 3);
 	press_ctrl('Z',FALSE);
 	SendMessageW(window,WM_CHAR,'+',0);
@@ -1156,7 +1156,7 @@ static void multiple_cursors(void)
 	assert(!wcscmp(doc.text,L"one\r\n\n\t\n\t\nlas\n") && caret_count == 2);
 	press_ctrl('Z',FALSE);
 	assert(caret_count == 2 && primary_index == 0 && doc.cursor == line_end(&doc,2));
-	press_ctrl('Y',FALSE);
+	press_ctrl('Z',TRUE);
 	assert(caret_count == 2 && primary_index == 0 && doc.cursor == line_end(&doc,3));
 	press_key(VK_ESCAPE,FALSE,FALSE);
 	assert(!caret_count && doc.cursor == line_end(&doc,3));
@@ -1221,7 +1221,7 @@ static void input_editing(void)
 		assert(!wcscmp(query.text, L"foo."));
 		press_ctrl('Z', FALSE);
 		assert(!wcscmp(query.text, L"foo.bar"));
-		press_ctrl('Y', FALSE);
+		press_ctrl('Z', TRUE);
 		assert(!wcscmp(query.text, L"foo."));
 		press_key(VK_HOME, FALSE, FALSE);
 		press_ctrl(VK_RIGHT, TRUE);
@@ -2564,6 +2564,66 @@ static void scroll_settings(void)
 	puts("Cursor and scroll animation, vertical offsets and hot reload passed");
 }
 
+static void function_header_tests(void)
+{
+	Document saved = doc;
+	const wchar_t source[] = L"void update()\n{\n\tif (ready()) {\n\t\twork();\n\n\t}\n}\nint outside;\n"
+		L"class Game:\n    def tick(self) -> None:\n        if ready():\n            run()\n    other = 1\n"
+		L"void render(\n    int x,\n    int y) {\n    draw();\n}\n"
+		L"void done() {}\n\n/*\nvoid fake() {\n    text\n*/\n"
+		L"func Builder<2048> describe(int id)\n{\n\n\tfor_enum(i, Kind) {\n\t\tfor (;;) {\n"
+		L"\t\t\tforeach_val(j, v, items) {\n\t\t\t\tuse(v);\n\t\t\t}\n\t\t\tadd(\n\t\t\t\tid\n\t\t\t);\n\t\t}\n\t}\n}\n"
+		L"run() {\n    each(item) {\n        use(item);\n    }\n}\n";
+	assert(init_document(&doc,source,_countof(source)-1));
+	++document_id;
+	assert(show_function_header && pinned_header(3,0) < 0);
+	assert(pinned_header(3,1) == 0 && current_header.end == 13);
+	assert(pinned_header(4,2) == 0 && pinned_header(6,2) == 0);
+	assert(pinned_header(7,2) < 0);
+	doc.comments = hash_comments;
+	assert(pinned_header(11,10) == doc.lines[9]+4 && current_header.end == line_end(&doc,9)-1);
+	assert(pinned_header(12,10) < 0);
+	doc.comments = slash_comments;
+	assert(pinned_header(16,14) == doc.lines[13]);
+	assert(pinned_header(19,19) < 0 && pinned_header(22,22) < 0);
+	// A loop macro must not hide the declaration while visible or replace it when scrolled off.
+	for (int i = 26; i <= 37; ++i) {
+		assert(pinned_header(i,25) == doc.lines[24] && current_header.end == line_end(&doc,24));
+		assert(pinned_header(i,i-1) == doc.lines[24]);
+	}
+	assert(pinned_header(40,39) == doc.lines[38]);
+	doc.comments = plain_text;
+	assert(pinned_header(16,14) < 0);
+	doc.comments = slash_comments;
+	top = 3;
+	move_caret(&doc,doc.lines[3],FALSE);
+	assert(top == 2 && paint(400,200));
+	SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(text_origin(),tab_height()+pad));
+	assert(doc.cursor == 0 && top == 0);
+	move_caret(&doc,doc.lines[34],FALSE);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == doc.lines[24] && doc.anchor == doc.cursor && top == 24);
+	move_caret(&doc,doc.lines[7],FALSE);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == doc.lines[7]);
+	write_rules(0,L"show_function_header: false;");
+	assert(!show_function_header && pinned_header(3,1) < 0);
+	move_caret(&doc,doc.lines[11],FALSE);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == doc.lines[9]+4 && doc.anchor == doc.cursor);
+	write_rules(1,L"show_function_header: true;");
+	assert(pinned_header(3,1) == 0);
+	assert(replace_range(&doc,doc.lines[1],doc.lines[1]+1,L";",1));
+	assert(pinned_header(3,1) < 0);
+	assert(DeleteFileW(settings[1].file) && DeleteFileW(settings[0].file));
+	check_settings();
+	assert(show_function_header);
+	destroy_document(&doc);
+	doc = saved;
+	++document_id;
+	puts("Pinned function headers, indentation, click navigation and settings passed");
+}
+
 static void syntax_colors(void)
 {
 	const wchar_t source[] = L"return \"https://example.com/\\\"/*return*/\"; // \"return\n"
@@ -2675,6 +2735,54 @@ static void comment_extensions(void)
 	puts("Visual comment extensions, syntax, horizontal scrolling and overrides passed");
 }
 
+static void brace_label_tests(void)
+{
+	Document saved = doc;
+	const wchar_t source[] = L"void run()\n{\n\tif(hello) {\n\t\tprint(\"}\"); // {\n"
+		L"\t\t/* {\n\t\t}\n\t\t*/\n\t}\n}\n}\na { b {\n}\n}\nif(x) {\n} else {\n}"
+		L"\n// @Note: Build refine table\n{\n}\nwork(); // done\n{\n}\n/* note */\n{\n}\nif(x) // note\n{\n}";
+	assert(init_document(&doc,source,_countof(source)-1));
+	++document_id;
+	assert(!closing_brace_min_lines);
+	write_rules(0,L"closing_brace_min_lines: 5;");
+	assert(closing_brace_min_lines == 5 && paint(400,200) && !gpu.used);
+	assert(cached_open_brace(5) < 0 && cached_open_brace(9) < 0);
+	assert(cached_open_brace(11) == doc.lines[10]+6 && cached_open_brace(12) == doc.lines[10]+2);
+	assert(cached_open_brace(15) == doc.lines[14]+7);
+	paint_brace_label(7,line_end(&doc,7),0,0,30);
+	assert(gpu.used == 9 && gpu.batch[0].color == (ui.muted | 0xff000000u)); // if(hello)
+	flush_batch();
+	write_rules(1,L"closing_brace_min_lines: 6;");
+	paint_brace_label(7,line_end(&doc,7),0,0,30);
+	assert(!gpu.used);
+	paint_brace_label(8,line_end(&doc,8),0,0,30);
+	assert(gpu.used == 9 && !wcscmp(doc.text,source) && doc.saved == doc.revision); // void run()
+	flush_batch();
+	write_rules(1,L"closing_brace_min_lines: 1;");
+	for (int row = 18; row <= 24; row += 3)
+		paint_brace_label(row,line_end(&doc,row),0,0,30);
+	assert(!gpu.used);
+	paint_brace_label(27,line_end(&doc,27),0,0,30);
+	assert(gpu.used == 5); // if(x)
+	flush_batch();
+	write_rules(1,L"closing_brace_min_lines: 0;");
+	paint_brace_label(8,line_end(&doc,8),0,0,30);
+	assert(!gpu.used && !closing_brace_min_lines);
+	write_rules(1,L"closing_brace_min_lines: 1.5;");
+	assert(settings[1].error_line == 1 && !closing_brace_min_lines);
+	assert(DeleteFileW(settings[1].file));
+	check_settings();
+	assert(closing_brace_min_lines == 5);
+	assert(replace_range(&doc,doc.lines[1],doc.lines[1]+1,L" ",1));
+	assert(cached_open_brace(8) < 0);
+	write_rules(0,L"");
+	assert(!closing_brace_min_lines);
+	destroy_document(&doc);
+	doc = saved;
+	++document_id;
+	puts("Closing brace hints, nesting, threshold, overrides and edits passed");
+}
+
 static void wait_settings_message(WPARAM layer)
 {
 	ULONGLONG deadline = GetTickCount64()+3000;
@@ -2749,7 +2857,8 @@ static void keybinding_tests(void)
 	write_rules(0,L"go_to_line: \"CTRL+j\";\ncommand_palette: \"F8\";\nexit: null;\n"
 		L"show_function_hints: \"F9\";\nnew_file: \"Alt+N\";\nredo: \"Ctrl+R\";");
 	assert(!settings[0].error_line && !wcscmp(shortcuts[cmd_line],L"CTRL+j"));
-	assert(!bound_command(parse_hotkey(L"Ctrl+Y")) && !bound_command(parse_hotkey(L"Ctrl+Shift+Z")));
+	assert(bound_command(parse_hotkey(L"Ctrl+Y")) == cmd_snippet && !bound_command(parse_hotkey(L"Ctrl+Shift+Z")));
+	assert(!bound_command(parse_hotkey(L"Ctrl+O")));
 	press_ctrl('G',FALSE);
 	press_key(VK_F1,FALSE,FALSE);
 	press_alt(VK_F4);
@@ -2784,7 +2893,7 @@ static void keybinding_tests(void)
 	assert(inherited_error(&settings[0],1) == message);
 	write_rules(1,L"go_to_line: \"Ctrl+P\";\nopen_local_settings: \"F8\";\ncommand_palette: null;");
 	assert(!settings[1].error_line && !*shortcuts[cmd_open] && !*shortcuts[cmd_palette]);
-	assert(!bound_command(parse_hotkey(L"Ctrl+J")));
+	assert(bound_command(parse_hotkey(L"Ctrl+J")) == cmd_function_start);
 	press_ctrl('P',FALSE);
 	assert(palette == line_palette);
 	close_palette();
@@ -2915,6 +3024,7 @@ static void color_settings(void)
 	assert(settings[0].colors.cursor.set && cursor_color == default_cursor);
 	assert(settings[0].extend_comments == setting_on && extend_comments);
 	assert(settings[0].show_line_numbers == setting_on && show_line_numbers);
+	assert(settings[0].show_function_header == setting_on && show_function_header);
 	assert(settings[0].cursor_trail_duration.set && cursor_trail_duration == 0.2);
 	assert(!ui.mask && ui.panel == RGB(38,41,46) && ui.input == RGB(56,60,67));
 	assert(ui.text == RGB(235,239,245) && ui.muted == RGB(162,174,189));
@@ -2926,9 +3036,11 @@ static void color_settings(void)
 	keybinding_tests();
 	startup_binding_tests();
 	scroll_settings();
+	function_header_tests();
 	quick_swap_tests();
 	syntax_colors();
 	comment_extensions();
+	brace_label_tests();
 	int origin = text_origin(), columns = visible_columns();
 	write_rules(0,L"show_line_numbers: false;");
 	assert(!show_line_numbers && extend_comments && text_origin() < origin);
@@ -3016,7 +3128,7 @@ static void snippet_tests(void)
 	SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
 	assert(!wcscmp(doc.text,L"\told") && doc.anchor == 1 && doc.cursor == 4);
 	doc.crlf = FALSE;
-	press_ctrl('O', FALSE);
+	press_ctrl('Y', FALSE);
 	assert(palette == snippet_palette && !query.length);
 	type_query(L"fori\r");
 	assert(!palette && snippet.count == 5 && doc.cursor == 9);
@@ -3291,7 +3403,7 @@ static void python_tests(void)
 	assert(!settings[0].error_line && settings[0].snippet_count == 5);
 	assert(parse_hotkey(L"CTRL+Shift+e") == MAKELONG('E',MOD_CONTROL|MOD_SHIFT));
 	assert(!parse_hotkey(L"Ctrl+Ctrl+F4") && !parse_hotkey(L"E") && !parse_hotkey(L"F25"));
-	press_ctrl('O',FALSE);
+	press_ctrl('Y',FALSE);
 	assert(results == 1 && !wcscmp(item_name(matches[0].index),L"plain"));
 	close_palette();
 	press_palette(TRUE);

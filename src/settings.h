@@ -69,8 +69,8 @@ typedef struct {
 	InheritedConflict *inherited;
 	int inherited_count;
 	int error_line, count, indentation_display_size;
-	BoolSetting extend_comments, show_line_numbers;
-	NumberSetting scroll_offset, cursor_smoothness, cursor_trail_duration, scroll_smoothness;
+	BoolSetting extend_comments, show_line_numbers, show_function_header;
+	NumberSetting scroll_offset, cursor_smoothness, cursor_trail_duration, scroll_smoothness, closing_brace_min_lines;
 	ColorRule *rules;
 	ColorSettings colors;
 	URegularExpression **symbols;
@@ -107,6 +107,8 @@ static BOOL overridden_snippet(int layer, int index)
 static BOOL shared_settings;
 static BOOL extend_comments = TRUE;
 static BOOL show_line_numbers = TRUE;
+static BOOL show_function_header = TRUE;
+static int closing_brace_min_lines;
 static UINT *line_colors;
 static int color_capacity;
 
@@ -189,8 +191,9 @@ static void free_rules(Settings *s)
 	s->swap_count = 0;
 	s->keys = (Keymap){0};
 	s->indentation_display_size = 0;
-	s->extend_comments = s->show_line_numbers = setting_inherit;
+	s->extend_comments = s->show_line_numbers = s->show_function_header = setting_inherit;
 	s->scroll_offset = s->cursor_smoothness = s->cursor_trail_duration = s->scroll_smoothness = (NumberSetting){0};
+	s->closing_brace_min_lines = (NumberSetting){0};
 }
 
 static wchar_t *spaces(wchar_t *p)
@@ -285,6 +288,7 @@ static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 	BoolSetting *toggle = NULL;
 	if (!wcscmp(key,L"extend_comments")) toggle = &s->extend_comments;
 	else if (!wcscmp(key,L"show_line_numbers")) toggle = &s->show_line_numbers;
+	else if (!wcscmp(key,L"show_function_header")) toggle = &s->show_function_header;
 	if (toggle) {
 		if (!wcsncmp(p,L"true",4)) { *toggle = setting_on; p += 4; }
 		else if (!wcsncmp(p,L"false",5)) { *toggle = setting_off; p += 5; }
@@ -332,12 +336,14 @@ static BOOL parse_setting(Settings *s, wchar_t *p, int line)
 	else if (!wcscmp(key,L"cursor_smoothness")) number = &s->cursor_smoothness;
 	else if (!wcscmp(key,L"cursor_trail_duration")) number = &s->cursor_trail_duration;
 	else if (!wcscmp(key,L"scroll_smoothness")) number = &s->scroll_smoothness;
+	else if (!wcscmp(key,L"closing_brace_min_lines")) number = &s->closing_brace_min_lines;
 	else if (wcscmp(key,L"indentation_display_size")) return FALSE;
 	if (number) {
 		wchar_t *end;
 		double value = wcstod(p, &end);
 		double limit = number == &s->scroll_offset ? 1 : DBL_MAX;
 		if (end == p || !(value >= 0 && value <= limit)) return FALSE;
+		if (number == &s->closing_brace_min_lines && (value > INT_MAX || value != (int)value)) return FALSE;
 		p = spaces(end);
 		if (*p++ != ';' || *spaces(p)) return FALSE;
 		*number = (NumberSetting){value,TRUE};
@@ -556,11 +562,13 @@ static void apply_settings(Settings *s, Settings *next)
 	s->count = next->count;
 	s->indentation_display_size = next->indentation_display_size;
 	s->scroll_offset = next->scroll_offset;
+	s->closing_brace_min_lines = next->closing_brace_min_lines;
 	s->cursor_smoothness = next->cursor_smoothness;
 	s->cursor_trail_duration = next->cursor_trail_duration;
 	s->scroll_smoothness = next->scroll_smoothness;
 	s->extend_comments = next->extend_comments;
 	s->show_line_numbers = next->show_line_numbers;
+	s->show_function_header = next->show_function_header;
 	s->snippets = next->snippets;
 	s->snippet_count = next->snippet_count;
 }
@@ -646,10 +654,12 @@ static int skip_quoted(const wchar_t *text, int i, int length)
 	return i;
 }
 
+typedef struct { int depth, minimum, target, opening; } BraceScan;
+
 // Consume one token at a time so delimiters inside a token have no effect.
 // Only block comments carry over to the next physical line.
 static BOOL scan_syntax(const wchar_t *text, int length, CommentStyle style, BOOL block, int start,
-	TextColor string, TextColor comment, UINT *extension)
+	TextColor string, TextColor comment, UINT *extension, BraceScan *braces)
 {
 	const wchar_t *marker = line_comment_marker(style);
 	BOOL blocks = style == slash_comments || style == sql_comments;
@@ -669,6 +679,14 @@ static BOOL scan_syntax(const wchar_t *text, int length, CommentStyle style, BOO
 			color = string;
 			i = skip_quoted(text,i,length);
 		} else {
+			if (braces) {
+				if (text[i] == '{') {
+					if (braces->depth++ == braces->target) braces->opening = i;
+				} else if (text[i] == '}') {
+					--braces->depth;
+					braces->minimum = min(braces->minimum,braces->depth);
+				}
+			}
 			++i;
 			continue;
 		}
@@ -696,7 +714,7 @@ static BOOL in_block_comment(Document *d, int row)
 		int i = d->scanned_lines++, begin = d->lines[i];
 		BOOL block = i && d->block_comments[i-1];
 		d->block_comments[i] = (BYTE)scan_syntax(d->text+begin,line_end(d,i)-begin,
-			d->comments,block,0,(TextColor){0},(TextColor){0},NULL);
+			d->comments,block,0,(TextColor){0},(TextColor){0},NULL,NULL);
 	}
 	return row && d->block_comments[row-1];
 }
@@ -719,7 +737,7 @@ static const UINT *highlight_line(Document *d, int row, int start, int columns, 
 	int count = min(length-start, 2*columns);
 	if (!extend_comments || start+count < length) extension = NULL;
 	if (!count || (!string.set && !comment.set && !settings[0].count && !settings[1].count)) {
-		if (extension) scan_syntax(text,length,d->comments,in_block_comment(d,row),length,string,comment,extension);
+		if (extension) scan_syntax(text,length,d->comments,in_block_comment(d,row),length,string,comment,extension,NULL);
 		return NULL;
 	}
 	if (count > color_capacity) {
@@ -747,6 +765,6 @@ static const UINT *highlight_line(Document *d, int row, int start, int columns, 
 		}
 	}
 	if (string.set || comment.set || extension)
-		scan_syntax(text,start+count,d->comments,in_block_comment(d,row),start,string,comment,extension);
+		scan_syntax(text,start+count,d->comments,in_block_comment(d,row),start,string,comment,extension,NULL);
 	return line_colors;
 }

@@ -64,19 +64,89 @@ static CToken c_token(const Document *d, int *pos)
 	return (CToken){s+start,i-start};
 }
 
-static wchar_t function_suffix(const Document *d, int pos, int depth)
+static BOOL function_name(CToken name)
+{
+	return c_identifier(*name.s) && !token_is(name,L"if") && !token_is(name,L"while") &&
+		!token_is(name,L"switch") && !token_is(name,L"for") && !token_is(name,L"sizeof") &&
+		!token_is(name,L"catch") && !token_is(name,L"return");
+}
+
+static const wchar_t *function_suffix(const Document *d, int pos, int depth)
 {
 	// The opening parenthesis was already consumed. Allow nested parameter
 	// lists, including function pointers, and common C++ method qualifiers.
 	for (;;) {
 		CToken t = c_token(d,&pos);
 		wchar_t c = *t.s;
-		if (!c || c == ';') return c;
+		if (!c || c == ';') return t.s;
 		if (c == '(') ++depth;
 		else if (depth) { if (c == ')') --depth; }
 		else if (c != '&' && !token_is(t,L"const") && !token_is(t,L"noexcept") &&
-			!token_is(t,L"override") && !token_is(t,L"final") && !token_is(t,L"volatile")) return c;
+			!token_is(t,L"override") && !token_is(t,L"final") && !token_is(t,L"volatile")) return t.s;
 	}
+}
+
+typedef struct { int begin, end; } FunctionHeader;
+
+static int signature_end(const Document *d, int start, int end, int before, BOOL *bare)
+{
+	int pos = start;
+	CToken name = c_token(d,&pos);
+	if (!function_name(name) || token_is(name,L"elif") || token_is(name,L"with")) return 0;
+	while (pos < end) {
+		CToken t = c_token(d,&pos);
+		if (t.s >= d->text+end || *t.s == ';' || *t.s == '=') return 0;
+		if (*t.s == '(') {
+			if (!function_name(name)) return 0;
+			const wchar_t *body = function_suffix(d,pos,1);
+			if (*body == '-' && body[1] == '>') {
+				while (*body && *body != '\n' && *body != ':' && *body != '{') ++body;
+			}
+			if (body >= d->text+before || (*body != '{' && *body != ':')) return 0;
+			// A body that ends on the opening line cannot contain a later row.
+			int stop = (int)(body-d->text);
+			int last = line_end(d,row_of(d,stop));
+			if (*body == '{' && wmemchr(body+1,'}',last-stop-1)) return 0;
+			*bare = name.s == d->text+start;
+			while (stop > start && d->text[stop-1] <= ' ') --stop;
+			return stop;
+		}
+		name = t;
+	}
+	return 0;
+}
+
+// Walk out through successively smaller indentation levels. Only tokenize
+// possible enclosing declarations, never every statement in the body.
+static FunctionHeader enclosing_function(Document *d, int row)
+{
+	FunctionHeader fallback = {0};
+	int limit = INT_MAX;
+	for (int i = row; i >= 0; --i) {
+		int start = first_nonblank(d,i);
+		if (start < 0) continue;
+		const wchar_t *s = d->text+start;
+		if (*s == '#' || (*s == '/' && (s[1] == '/' || s[1] == '*'))) continue;
+		int indent = 0;
+		for (int p = d->lines[i]; p < start; ++p) indent = next_column(indent,d->text[p]);
+		if (indent >= limit) continue;
+		if (i == row && *s == '}') { limit = indent+1; continue; }
+		if (*s == '{' || *s == ')') continue;
+		if (in_block_comment(d,i)) continue;
+		limit = indent;
+		if (i != row) {
+			BOOL bare;
+			int end = signature_end(d,start,line_end(d,i),d->lines[row],&bare);
+			if (end) {
+				// A bare name(args) block may be a loop macro. Keep looking
+				// for a declaration, retaining the outermost bare form for methods.
+				fallback = (FunctionHeader){start,end};
+				if (!bare) break;
+			}
+		}
+		if (!limit) break;
+	}
+	return fallback;
 }
 
 static int definition_position(const Document *d, const wchar_t *name, volatile LONG *cancel)
@@ -99,7 +169,7 @@ static int definition_position(const Document *d, const wchar_t *name, volatile 
 			wchar_t before = *prev.s;
 			BOOL typed = c_identifier(before) || before == '*' || before == '&' || before == '>' || before == '}';
 			BOOL global = !braces && !initializer && !alias && !tag && typed;
-			if ((after == '(' && function_suffix(d,look,1) == '{') ||
+			if ((after == '(' && *function_suffix(d,look,1) == '{') ||
 				(tag && (after == '{' || after == ':')) ||
 				(global &&
 				(after == '=' || (!external && (after == ';' || after == '[' || after == '{' || after == ',')))))

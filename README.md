@@ -34,14 +34,15 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Go to Definition | Ctrl+U | Jump to a likely C/C++ definition for the identifier at the caret or pointer. |
 | Show Function Hints | Hold Alt | Show parameter names and types inline at C/C++ calls. |
 | Go to Line | Ctrl+G | Jump to the start of a numbered line. |
+| Go to Function Start | Ctrl+J | Jump to the enclosing function's declaration. |
 | Go Back | Alt+Left | Return to the previous line or file in cursor history. |
 | Go Forward | Alt+Right | Revisit the next position in cursor history. |
 | Toggle Line Bookmark | Ctrl+Shift+X | Mark or unmark the primary caret's line. |
 | Next Bookmark | Ctrl+Shift+C | Cycle through marked lines across files. |
-| Insert Snippet | Ctrl+O | Insert a text template with Tab stops. |
+| Insert Snippet | Ctrl+Y | Insert a text template with Tab stops. |
 | Run Python Snippet | — | Choose and run a script from settings. |
 | Undo | Ctrl+Z | Reverse the last edit. |
-| Redo | Ctrl+Y or Ctrl+Shift+Z | Reapply an undone edit. |
+| Redo | Ctrl+Shift+Z | Reapply an undone edit. |
 | Select All | Ctrl+A | Select the entire document. |
 | Cut | — | Move selected text to the clipboard. |
 | Copy | Ctrl+C | Copy selected text to the clipboard. |
@@ -119,7 +120,8 @@ The command palette shows the internal name used in `.tkeditor` and the current 
 ```txt
 go_to_line: "CTRL+g";
 save_as: "Ctrl+Shift+S";
-redo: "Ctrl+Y, Ctrl+Shift+Z";
+insert_snippet: "Ctrl+Y";
+redo: "Ctrl+Shift+Z";
 delete_line: null;
 cut: "Ctrl+X";
 ```
@@ -499,6 +501,22 @@ Ctrl shortcuts run without inserting control characters. Ctrl+I and Ctrl+M no lo
 Line numbers default to `show_line_numbers: true;`. Set `show_line_numbers: false;` in the global or local `.tkeditor` file to hide them in the editor and search previews. A narrow margin remains for bookmarks. Changes take effect on save.
 
 The left gutter shows line numbers starting at 1, including blank lines. It highlights the caret's line, stays fixed during horizontal scrolling and widens as the document grows.
+
+### Pinned function header
+
+Press Ctrl+J (`go_to_function_start`) to jump to the same position as clicking the header, even when the declaration is visible or the header is disabled. If the editor finds no enclosing function, the caret stays in place.
+
+When the primary caret is inside a function and its declaration scrolls above the viewport, tkeditor shows the signature in the accent color at the top of the editor. Click it to jump to the declaration. Set `show_function_header: false;` in the global or local `.tkeditor` file to hide it. The default is `true`.
+
+The editor looks back through enclosing indentation levels for a name and a parameter list followed by `{` or `:`. A declaration with a return type or keyword takes priority over nested blocks like `for_enum(i, Kind) {`. If all candidates have bare names, the outermost one wins. The editor handles braces on the next line and folds multiline parameters onto one display row. This heuristic can miss unusual declarations or inconsistently indented bodies. It skips `.txt` files.
+
+### Closing brace labels
+
+Set `closing_brace_min_lines: 10;` in the global or local `.tkeditor` file to show a muted label beside a closing brace when the two brace line numbers differ by **at least 10**. The default `0` disables labels. A local zero also disables a global setting.
+
+For example, if line 2 reads `if(hello) {` and line 12 reads `}`, the editor displays `if(hello)` beside the closing brace. A standalone `{` uses the preceding nonblank line without trailing comments. If that line contains only a comment or ends in `;`, `{` or `}`, the scope gets no label.
+
+Labels appear on lines containing only `}`, `};` or `},` and whitespace. Matching skips strings and comments. Labels stay out of the document and clipboard and are disabled in `.txt` files.
 
 ### Multiple cursors
 

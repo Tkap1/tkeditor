@@ -5,6 +5,8 @@ background_color: 0x13161C;
 cursor_color: 0x76D8E8;
 
 show_line_numbers: true;
+show_function_header: true;
+closing_brace_min_lines: 3;
 
 # One ICU regular expression per line. Later matches override earlier ones.
 # Use null to restore the default text color.
@@ -72,9 +74,10 @@ go_forward: "Alt+Right";
 increase_font_size: "Ctrl+NumpadPlus";
 decrease_font_size: "Ctrl+NumpadMinus";
 go_to_line: "Ctrl+G";
+go_to_function_start: "Ctrl+J";
 toggle_line_bookmark: "Ctrl+Shift+X";
 next_bookmark: "Ctrl+Shift+C";
-insert_snippet: "Ctrl+O";
+insert_snippet: "Ctrl+Y";
 # run_python_snippet: null;
 new_file: "Ctrl+N";
 save: "Ctrl+S";
@@ -83,7 +86,7 @@ close_file: "Ctrl+W";
 # open_global_settings: null;
 # open_local_settings: null;
 undo: "Ctrl+Z";
-redo: "Ctrl+Y, Ctrl+Shift+Z";
+redo: "Ctrl+Shift+Z";
 delete_line: "Ctrl+X";
 toggle_line_comment: "Ctrl+Slash";
 quick_swap: "Ctrl+Q";

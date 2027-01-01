@@ -173,9 +173,7 @@ static void scan_functions(HintList *list, const Document *d, BOOL calls, int pr
 	int pos = 0, end = calls ? line_end(d,list->last) : d->length;
 	while (pos < end && !*cancel) {
 		CToken t = c_token(d,&pos);
-		if (*t.s == '(' && c_identifier(*name.s) && !token_is(name,L"if") &&
-			!token_is(name,L"while") && !token_is(name,L"switch") && !token_is(name,L"for") &&
-			!token_is(name,L"sizeof") && !token_is(name,L"catch") && !token_is(name,L"return")) {
+		if (*t.s == '(' && function_name(name)) {
 			int look = pos;
 			BOOL typed = (c_identifier(*before.s) || *before.s == '*' || *before.s == '&') &&
 				!token_is(before,L"return") && !token_is(before,L"throw") && !token_is(before,L"new");
@@ -183,7 +181,7 @@ static void scan_functions(HintList *list, const Document *d, BOOL calls, int pr
 			int count = arguments(d,&look,args,!calls,&trailing);
 			if (count >= 0) {
 				BOOL closed = *args[count].s == ')';
-				wchar_t suffix = closed ? function_suffix(d,look,0) : 0;
+				wchar_t suffix = closed ? *function_suffix(d,look,0) : 0;
 				BOOL body = suffix == '{';
 				BOOL declaration = body || (typed && (suffix == ';' || !suffix));
 				if (calls && !declaration) {

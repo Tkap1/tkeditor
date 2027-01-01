@@ -88,10 +88,13 @@ static int visible_columns(void)
 	return max(1, (client_width-text_origin()-pad)/gpu.cw);
 }
 
+static int pinned_header(int row, int first);
+
 static void reveal_row(void)
 {
 	int row = row_of(&doc, doc.cursor);
 	top = max(row-last_slot, min(row-first_slot, top));
+	if (row == top && pinned_header(row,top) >= 0) --top;
 }
 
 static void update_scroll_limits(void)
@@ -167,6 +170,8 @@ static void check_settings(void)
 	cursor_color = color_setting(g->cursor,l->cursor,default_cursor);
 	extend_comments = enabled_setting(settings[0].extend_comments,settings[1].extend_comments);
 	BOOL numbers = enabled_setting(settings[0].show_line_numbers,settings[1].show_line_numbers);
+	show_function_header = enabled_setting(settings[0].show_function_header,settings[1].show_function_header);
+	closing_brace_min_lines = (int)number_setting(settings[0].closing_brace_min_lines,settings[1].closing_brace_min_lines,0);
 	selection_color = tint_background(RGB(71,130,200),50);
 	refresh_dialog_colors();
 	double offset = number_setting(settings[0].scroll_offset,settings[1].scroll_offset,0);
@@ -608,6 +613,151 @@ static const wchar_t *inherited_error(const Settings *s, int row)
 	return NULL;
 }
 
+// Animation frames and scrolling reuse the last lookup. Store offsets only,
+// since edits and tab switches can move the text buffer.
+static FunctionHeader current_header;
+
+static int function_start(int row)
+{
+	static UINT id;
+	static unsigned long long revision;
+	static int cached_row = -1, width;
+	static CommentStyle style;
+	if (doc.comments == plain_text) return -1;
+	if (id != document_id || revision != doc.revision || row != cached_row ||
+		width != tab_width || style != doc.comments) {
+		current_header = enclosing_function(&doc,row);
+		id = document_id;
+		revision = doc.revision;
+		cached_row = row;
+		width = tab_width;
+		style = doc.comments;
+	}
+	return current_header.end ? current_header.begin : -1;
+}
+
+static int pinned_header(int row, int first)
+{
+	if (!show_function_header || first <= 0 || first >= doc.count || rows < 2) return -1;
+	int begin = function_start(row);
+	return begin < doc.lines[first] ? begin : -1;
+}
+
+// Walk backwards by line, scanning each line forwards to skip quotes and comments.
+static int matching_open_brace(Document *d, int row)
+{
+	if (in_block_comment(d,row)) return -1;
+	int pending = 0;
+	while (row > 0) {
+		int start = d->lines[--row], length = line_end(d,row)-start;
+		const wchar_t *s = d->text+start;
+		if (!wmemchr(s,'{',length) && !wmemchr(s,'}',length)) continue;
+		BOOL block = in_block_comment(d,row);
+		BraceScan b = {0};
+		scan_syntax(s,length,d->comments,block,0,(TextColor){0},(TextColor){0},NULL,&b);
+		int target = b.depth-pending-1;
+		if (target >= b.minimum) {
+			// Multiple levels on one line may require a different opening than depth zero.
+			if (target) {
+				b = (BraceScan){.target=target};
+				scan_syntax(s,length,d->comments,block,0,(TextColor){0},(TextColor){0},NULL,&b);
+			}
+			assert(s[b.opening] == '{');
+			return start+b.opening;
+		}
+		pending -= b.depth;
+	}
+	return -1;
+}
+
+// Keep recent matches across redraws without allocating an index for the file.
+static int cached_open_brace(int row)
+{
+	static struct { int line, pos; } braces[64];
+	static UINT id;
+	static unsigned long long revision;
+	static CommentStyle style;
+	if (id != document_id || revision != doc.revision || style != doc.comments) {
+		memset(braces,0,sizeof(braces));
+		id = document_id;
+		revision = doc.revision;
+		style = doc.comments;
+	}
+	int slot = row % _countof(braces);
+	if (braces[slot].line != row+1) {
+		braces[slot].line = row+1;
+		braces[slot].pos = matching_open_brace(&doc,row);
+	}
+	return braces[slot].pos;
+}
+
+static void draw_context(int begin, int end, int x, int y, int columns, UINT background, UINT color)
+{
+	UINT mask = glyph_mask(background);
+	for (int p = begin; p < end && columns > 0; --columns, x += gpu.cw) {
+		if (doc.text[p] <= ' ') {
+			while (p < end && doc.text[p] <= ' ') ++p;
+			continue;
+		}
+		draw_label(mask,x,y,doc.text+p,1,color,NULL);
+		p = following(&doc,p);
+	}
+}
+
+static void paint_brace_label(int row, int end, int origin, int y, int columns)
+{
+	if (!closing_brace_min_lines || row < closing_brace_min_lines || doc.comments == plain_text) return;
+	int close = first_nonblank(&doc,row);
+	if (close < 0 || doc.text[close] != '}') return;
+	int p = close+1;
+	if (doc.text[p] == ';' || doc.text[p] == ',') ++p;
+	while (p < end && doc.text[p] <= ' ') ++p;
+	if (p != end) return;
+	int col = column_of(&doc,end)-left+2;
+	if (col < 2 || col >= columns) return;
+	int open = cached_open_brace(row);
+	if (open < 0) return;
+	int line = row_of(&doc,open);
+	if (row-line < closing_brace_min_lines) return;
+	int begin = first_nonblank(&doc,line);
+	if (doc.text[begin] == '}') {
+		++begin;
+		while (begin < open && doc.text[begin] <= ' ') ++begin;
+		if (begin == open) return;
+	}
+	if (begin == open) {
+		do {
+			if (!line) return;
+			begin = first_nonblank(&doc,--line);
+		} while (begin < 0);
+		// A standalone scope may follow a comment or a complete statement.
+		// Only use code from this line, excluding any trailing comment.
+		if (in_block_comment(&doc,line)) return;
+		int last = line_end(&doc,line), pos = begin;
+		const wchar_t *marker = line_comment_marker(doc.comments);
+		open = begin;
+		while (pos < last) {
+			pos = (int)(spaces(doc.text+pos)-doc.text);
+			if (pos == last || !wcsncmp(doc.text+pos,marker,wcslen(marker))) break;
+			CToken token = c_token(&doc,&pos);
+			if (pos > last) break;
+			if (open == begin) begin = (int)(token.s-doc.text);
+			open = pos;
+		}
+		if (open == begin || wcschr(L";{}",doc.text[open-1])) return;
+	}
+	draw_context(begin,open,origin+col*gpu.cw,y,columns-col,background_color,ui.muted);
+}
+
+static void paint_function_header(int width, int origin, int columns)
+{
+	int y = tab_height()+pad;
+	UINT background = tint_background(ui.accent,10);
+	draw_quad(0,tab_height(),width,pad+gpu.ch,background,0);
+	draw_quad(0,y+gpu.ch-1,width,1,tint_background(ui.accent,35),0);
+	draw_context(current_header.begin,current_header.end,origin,y,columns,background,ui.accent);
+}
+
 static BOOL paint(int width, int height)
 {
 	update_hints();
@@ -668,7 +818,7 @@ static BOOL paint(int width, int height)
 			}
 			int col = max(0,column_of(&doc,end)-left+2);
 			if (col < columns) draw_label(0,origin+col*cw,y,message,columns-col,ink,NULL);
-		}
+		} else if (p == end) paint_brace_label(row,end,origin,y,columns);
 		while (stop < snippet.count && snippet.stops[stop].pos <= end) {
 			Stop field = snippet.stops[stop++];
 			if (field.pos < begin || field.pos > p) continue;
@@ -683,6 +833,8 @@ static BOOL paint(int width, int height)
 	}
 	if (motion_count) paint_moving_carets(now,view,origin,columns,reset_cursors,&moving);
 	draw_quad(origin-pad, 0, 1, height, RGB(43,50,62), 0);
+	if (caret_row >= view+1 && pinned_header(caret_row,first) >= 0)
+		paint_function_header(width,origin,columns);
 	paint_tabs(width);
 	if (replacing.remaining) replace_banner(width,TRUE);
 	if (palette) paint_palette(now,&moving);
@@ -1082,6 +1234,13 @@ static void move_caret(Document *d, int pos, BOOL extend)
 	else reveal();
 }
 
+static void jump_to_function(int begin, BOOL extend)
+{
+	if (begin < 0) return;
+	goal = -1;
+	move_caret(&doc,begin,extend);
+}
+
 static void text_changed(Document *d)
 {
 	if (d == &query) filter_palette(TRUE);
@@ -1464,6 +1623,7 @@ static void command(int id)
 		break;
 	}
 	case cmd_line: show_palette(line_palette); break;
+	case cmd_function_start: jump_to_function(function_start(row_of(&doc,doc.cursor)),FALSE); break;
 	case cmd_find: show_palette(find_palette); break;
 	case cmd_find_replace: show_palette(replace_palette); break;
 	case cmd_find_next: case cmd_find_previous:
@@ -1596,7 +1756,7 @@ static int bound_command(UINT hotkey)
 	if (palette) {
 		switch (id) {
 		case cmd_delete_line: return cmd_cut;
-		case cmd_toggle_comment: case cmd_quick_swap: return 0;
+		case cmd_toggle_comment: case cmd_quick_swap: case cmd_function_start: return 0;
 		case cmd_hints: case cmd_back: case cmd_forward: case cmd_prev_tab: case cmd_next_tab:
 		case cmd_bookmark: case cmd_next_bookmark: case cmd_definition: case cmd_switch_header_source:
 		case cmd_next_match: case cmd_skip_match: case cmd_cursor_above: case cmd_cursor_below:
@@ -1721,6 +1881,14 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 			}
 			x -= text_origin();
 			y -= tab_height()+pad;
+			if (down && y < gpu.ch) {
+				int caret_row = row_of(&doc,doc.cursor);
+				int begin = pinned_header(caret_row,top);
+				if (caret_row > top && begin >= 0) {
+					jump_to_function(begin,w & MK_SHIFT);
+					return 0;
+				}
+			}
 			offset = left;
 			row = top + (y < 0 ? -1 : y/gpu.ch);
 			goal = -1;
