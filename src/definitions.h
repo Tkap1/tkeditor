@@ -88,7 +88,7 @@ static const wchar_t *function_suffix(const Document *d, int pos, int depth)
 
 typedef struct { int begin, end; } FunctionHeader;
 
-static int signature_end(const Document *d, int start, int end, int before, BOOL *bare)
+static int signature_body(const Document *d, int start, int end, BOOL *bare)
 {
 	int pos = start;
 	CToken name = c_token(d,&pos);
@@ -102,14 +102,9 @@ static int signature_end(const Document *d, int start, int end, int before, BOOL
 			if (*body == '-' && body[1] == '>') {
 				while (*body && *body != '\n' && *body != ':' && *body != '{') ++body;
 			}
-			if (body >= d->text+before || (*body != '{' && *body != ':')) return 0;
-			// A body that ends on the opening line cannot contain a later row.
-			int stop = (int)(body-d->text);
-			int last = line_end(d,row_of(d,stop));
-			if (*body == '{' && wmemchr(body+1,'}',last-stop-1)) return 0;
+			if (*body != '{' && *body != ':') return 0;
 			*bare = name.s == d->text+start;
-			while (stop > start && d->text[stop-1] <= ' ') --stop;
-			return stop;
+			return (int)(body-d->text);
 		}
 		name = t;
 	}
@@ -122,7 +117,7 @@ static FunctionHeader enclosing_function(Document *d, int row)
 {
 	FunctionHeader fallback = {0};
 	int limit = INT_MAX;
-	for (int i = row; i >= 0; --i) {
+	for (int i = row; i >= 0 && limit; --i) {
 		int start = first_nonblank(d,i);
 		if (start < 0) continue;
 		const wchar_t *s = d->text+start;
@@ -136,15 +131,18 @@ static FunctionHeader enclosing_function(Document *d, int row)
 		limit = indent;
 		if (i != row) {
 			BOOL bare;
-			int end = signature_end(d,start,line_end(d,i),d->lines[row],&bare);
-			if (end) {
+			int end = signature_body(d,start,line_end(d,i),&bare);
+			if (end && end < d->lines[row]) {
+				// A body that ends on the opening line cannot contain a later row.
+				int last = line_end(d,row_of(d,end));
+				if (d->text[end] == '{' && wmemchr(d->text+end+1,'}',last-end-1)) continue;
+				while (end > start && d->text[end-1] <= ' ') --end;
 				// A bare name(args) block may be a loop macro. Keep looking
 				// for a declaration, retaining the outermost bare form for methods.
 				fallback = (FunctionHeader){start,end};
 				if (!bare) break;
 			}
 		}
-		if (!limit) break;
 	}
 	return fallback;
 }

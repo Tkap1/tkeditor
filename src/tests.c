@@ -2573,7 +2573,8 @@ static void function_header_tests(void)
 		L"void done() {}\n\n/*\nvoid fake() {\n    text\n*/\n"
 		L"func Builder<2048> describe(int id)\n{\n\n\tfor_enum(i, Kind) {\n\t\tfor (;;) {\n"
 		L"\t\t\tforeach_val(j, v, items) {\n\t\t\t\tuse(v);\n\t\t\t}\n\t\t\tadd(\n\t\t\t\tid\n\t\t\t);\n\t\t}\n\t}\n}\n"
-		L"run() {\n    each(item) {\n        use(item);\n    }\n}\n";
+		L"run() {\n    each(item) {\n        use(item);\n    }\n}\n"
+		L"    void nested() {\n        log(\"}\"); // }\n    }\nvoid unfinished() {\n";
 	assert(init_document(&doc,source,_countof(source)-1));
 	++document_id;
 	assert(show_function_header && pinned_header(3,0) < 0);
@@ -2600,17 +2601,42 @@ static void function_header_tests(void)
 	assert(top == 2 && paint(400,200));
 	SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(text_origin(),tab_height()+pad));
 	assert(doc.cursor == 0 && top == 0);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == doc.lines[6] && doc.anchor == doc.cursor);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == 0);
 	move_caret(&doc,doc.lines[34],FALSE);
 	press_ctrl('J',FALSE);
 	assert(doc.cursor == doc.lines[24] && doc.anchor == doc.cursor && top == 24);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == doc.lines[37] && doc.anchor == doc.cursor);
+	move_caret(&doc,doc.lines[27]+1,FALSE);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == doc.lines[24]);
+	move_caret(&doc,doc.lines[13],FALSE);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == doc.lines[17]);
+	move_caret(&doc,doc.lines[18],FALSE);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == line_end(&doc,18)-1);
+	move_caret(&doc,doc.lines[46],FALSE);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == doc.lines[46]);
 	move_caret(&doc,doc.lines[7],FALSE);
 	press_ctrl('J',FALSE);
 	assert(doc.cursor == doc.lines[7]);
 	write_rules(0,L"show_function_header: false;");
 	assert(!show_function_header && pinned_header(3,1) < 0);
+	move_caret(&doc,doc.lines[44],FALSE);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == doc.lines[43]+4);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == doc.lines[45]+4);
 	move_caret(&doc,doc.lines[11],FALSE);
 	press_ctrl('J',FALSE);
 	assert(doc.cursor == doc.lines[9]+4 && doc.anchor == doc.cursor);
+	press_ctrl('J',FALSE);
+	assert(doc.cursor == doc.lines[9]+4);
 	write_rules(1,L"show_function_header: true;");
 	assert(pinned_header(3,1) == 0);
 	assert(replace_range(&doc,doc.lines[1],doc.lines[1]+1,L";",1));

@@ -1276,6 +1276,19 @@ static void move_caret(Document *d, int pos, BOOL extend)
 	else reveal();
 }
 
+static int function_jump_target(void)
+{
+	int row = row_of(&doc,doc.cursor);
+	int begin = function_start(row);
+	if (doc.comments == plain_text || doc.cursor != first_nonblank(&doc,row) || in_block_comment(&doc,row))
+		return begin;
+	BOOL bare;
+	int body = signature_body(&doc,doc.cursor,line_end(&doc,row),&bare);
+	// A bare call inside another function may be a loop macro.
+	if (!body || (bare && begin >= 0)) return begin;
+	return doc.text[body] == '{' ? cached_brace(body) : -1;
+}
+
 static void jump_to_function(int begin, BOOL extend)
 {
 	if (begin < 0) return;
@@ -1665,7 +1678,7 @@ static void command(int id)
 		break;
 	}
 	case cmd_line: show_palette(line_palette); break;
-	case cmd_function_start: jump_to_function(function_start(row_of(&doc,doc.cursor)),FALSE); break;
+	case cmd_function_start: jump_to_function(function_jump_target(),FALSE); break;
 	case cmd_find: show_palette(find_palette); break;
 	case cmd_find_replace: show_palette(replace_palette); break;
 	case cmd_find_next: case cmd_find_previous:

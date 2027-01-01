@@ -34,7 +34,7 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Go to Definition | Ctrl+U | Jump to a likely C/C++ definition for the identifier at the caret or pointer. |
 | Show Function Hints | Hold Alt | Show parameter names and types inline at C/C++ calls. |
 | Go to Line | Ctrl+G | Jump to the start of a numbered line. |
-| Go to Function Start | Ctrl+J | Jump to the enclosing function's declaration. |
+| Go to Function Start | Ctrl+J | Jump to the function declaration. Press again to jump to its closing brace. |
 | Go Back | Alt+Left | Return to the previous line or file in cursor history. |
 | Go Forward | Alt+Right | Revisit the next position in cursor history. |
 | Toggle Line Bookmark | Ctrl+Shift+X | Mark or unmark the primary caret's line. |
@@ -504,7 +504,7 @@ The left gutter shows line numbers starting at 1, including blank lines. It high
 
 ### Pinned function header
 
-Press Ctrl+J (`go_to_function_start`) to jump to the same position as clicking the header, even when the declaration is visible or the header is disabled. If the editor finds no enclosing function, the caret stays in place.
+Press Ctrl+J (`go_to_function_start`) to jump to the same position as clicking the header, even when the declaration is visible or the header is disabled. At the declaration's first nonblank character, Ctrl+J jumps to the matching closing brace. If the function has no matching closing brace or the editor finds no enclosing function, the caret stays in place.
 
 When the primary caret is inside a function and its declaration scrolls above the viewport, tkeditor shows the signature in the accent color at the top of the editor. Click it to jump to the declaration. Set `show_function_header: false;` in the global or local `.tkeditor` file to hide it. The default is `true`.
 
