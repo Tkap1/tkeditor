@@ -367,6 +367,15 @@ static void auto_indent(void)
 		assert(!wcscmp(doc.text+doc.lines[1], L"\t  foo"));
 		assert(doc.cursor == doc.lines[1]+1);
 		command(cmd_all);
+		const wchar_t *body = crlf ? L"\t{\r\n\t\tfoo();" : L"\t{\n\t\tfoo();";
+		edit(body,(int)wcslen(body),0);
+		doc.anchor = doc.cursor = 2;
+		press_key(VK_RETURN,FALSE,FALSE);
+		assert(!wcscmp(doc.text,crlf ? L"\t{\r\n\t\t\r\n\t\tfoo();" : L"\t{\n\t\t\n\t\tfoo();"));
+		assert(doc.cursor == doc.lines[1]+2 && doc.anchor == doc.cursor);
+		command(cmd_undo);
+		assert(!wcscmp(doc.text,body) && doc.cursor == 2);
+		command(cmd_all);
 		edit(L"\tif(1) {}", 9, 0);
 		doc.anchor = doc.cursor = 8;
 		SendMessageW(window, WM_CHAR, '\r', 0);
@@ -1046,13 +1055,22 @@ static void duplicate_lines(void)
 	puts("Duplicate line above and below, shared lines and multi-cursor history passed");
 }
 
-static void unindent_tests(void)
+static void indentation_tests(void)
 {
 	command(cmd_all);
 	const wchar_t sample[] = L"\t\tab ab\r\n  skip\n\tab\n\tlast";
 	edit(sample,_countof(sample)-1,0);
 	doc.anchor = doc.lines[3];
 	doc.cursor = 1;
+	press_key(VK_TAB,FALSE,FALSE);
+	assert(!wcscmp(doc.text,L"\t\t\tab ab\r\n\t  skip\n\t\tab\n\tlast"));
+	assert(doc.anchor == doc.lines[3] && doc.cursor == 2);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,sample) && doc.anchor == doc.lines[3] && doc.cursor == 1);
+	command(cmd_redo);
+	assert(doc.anchor == doc.lines[3] && doc.cursor == 2);
+	press_key(VK_TAB,FALSE,TRUE);
+	assert(!wcscmp(doc.text,sample) && doc.anchor == doc.lines[3] && doc.cursor == 1);
 	press_key(VK_TAB,FALSE,TRUE);
 	assert(!palette && !wcscmp(doc.text,L"\tab ab\r\n  skip\nab\n\tlast"));
 	assert(doc.anchor == doc.lines[3] && !doc.cursor);
@@ -2097,7 +2115,7 @@ static void definition_tests(void)
 	move_caret(&doc,(int)(wcsstr(doc.text,L"foo(a")-doc.text)+1,FALSE);
 	record_position();
 	int origin = doc.cursor;
-	press_ctrl('U',FALSE);
+	press_ctrl('O',FALSE);
 	wait_for_search();
 	assert(tab_count == 2 && wcsstr(path,file) && doc.cursor == wcsstr(source,L"foo(\n")-source);
 	press_alt(VK_LEFT);
@@ -3116,7 +3134,8 @@ static void keybinding_tests(void)
 	assert(!settings[0].error_line && !wcscmp(shortcuts[cmd_line],L"CTRL+j"));
 	assert(bound_command(parse_hotkey(L"Ctrl+L")) == cmd_snippet);
 	assert(!bound_command(parse_hotkey(L"Ctrl+Y")) && !bound_command(parse_hotkey(L"Ctrl+Shift+Z")));
-	assert(!bound_command(parse_hotkey(L"Ctrl+O")));
+	assert(bound_command(parse_hotkey(L"Ctrl+O")) == cmd_definition);
+	assert(!bound_command(parse_hotkey(L"Ctrl+U")));
 	press_ctrl('G',FALSE);
 	press_key(VK_F1,FALSE,FALSE);
 	press_alt(VK_F4);
@@ -4234,7 +4253,7 @@ static void rendering(void)
 	line_move_tests();
 	selected_line_tests();
 	duplicate_lines();
-	unindent_tests();
+	indentation_tests();
 	line_comment_tests();
 	vertical_cursor_tests();
 	multiple_cursors();

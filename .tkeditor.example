@@ -58,7 +58,7 @@ find_next: "F3";
 find_previous: "Shift+F3";
 global_search: "Ctrl+Shift+F";
 go_to_symbol: "Ctrl+Shift+O";
-go_to_definition: "Ctrl+U";
+go_to_definition: "Ctrl+O";
 go_back: "Alt+Left";
 go_forward: "Alt+Right";
 increase_font_size: "Ctrl+NumpadPlus";

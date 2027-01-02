@@ -194,8 +194,8 @@ static void finish_line_edit(CaretHistory *saved, Caret single)
 	title();
 }
 
-// After replace_many, a is the new deletion point and b is the original range end.
-static int trimmed_position(const Change *changes, int count, int pos)
+// After replace_many, a is the new caret position and b is the original range end.
+static int whitespace_position(const Change *changes, int count, int pos)
 {
 	int lo = 0, hi = count;
 	while (lo < hi) {
@@ -207,25 +207,37 @@ static int trimmed_position(const Change *changes, int count, int pos)
 	return lo < count ? min(pos,changes[lo].a) : pos;
 }
 
-static BOOL trim_whitespace(BOOL unindent)
+static BOOL multiline_selection(void)
+{
+	for (int i = 0; i < max(1,caret_count); ++i) {
+		int a = caret_count ? carets[i].anchor : doc.anchor;
+		int b = caret_count ? carets[i].pos : doc.cursor;
+		if (a != b && row_of(&doc,a) != row_of(&doc,b)) return TRUE;
+	}
+	return FALSE;
+}
+
+typedef enum { trim_trailing, indent_lines, unindent_lines } WhitespaceEdit;
+
+static BOOL edit_whitespace(WhitespaceEdit action)
 {
 	Change *changes = NULL;
 	int count = 0, capacity = 0;
 	Caret single = {doc.anchor,doc.cursor,goal};
 	Caret *list = caret_count ? carets : &single;
 	int next_row = 0;
-	for (int i = 0; i < (unindent ? max(1,caret_count) : 1); ++i) {
+	for (int i = 0; i < (action == trim_trailing ? 1 : max(1,caret_count)); ++i) {
 		int first = 0, last = doc.count-1;
-		if (unindent) {
+		if (action != trim_trailing) {
 			int a = list[i].anchor, b = list[i].pos;
 			selected_rows(&doc,min(a,b),max(a,b),&first,&last);
 		}
 		for (int row = max(first,next_row); row <= last; ++row) {
-			int start = doc.lines[row], end;
-			if (unindent) {
+			int start = doc.lines[row], end = start;
+			if (action == unindent_lines) {
 				if (doc.text[start] != '\t') continue;
 				end = start+1;
-			} else {
+			} else if (action == trim_trailing) {
 				start = end = line_end(&doc,row);
 				while (start > doc.lines[row] && (doc.text[start-1] == ' ' || doc.text[start-1] == '\t')) --start;
 				if (start == end) continue;
@@ -236,7 +248,7 @@ static BOOL trim_whitespace(BOOL unindent)
 				if (!next) { free(changes); return FALSE; }
 				changes = next;
 			}
-			changes[count++] = (Change){start,end};
+			changes[count++] = (Change){start,end,L"\t",action == indent_lines};
 		}
 		next_row = last+1;
 	}
@@ -249,8 +261,8 @@ static BOOL trim_whitespace(BOOL unindent)
 	}
 	end_snippet();
 	for (int i = 0; i < max(1,caret_count); ++i) {
-		list[i].anchor = trimmed_position(changes,count,list[i].anchor);
-		list[i].pos = trimmed_position(changes,count,list[i].pos);
+		list[i].anchor = whitespace_position(changes,count,list[i].anchor);
+		list[i].pos = whitespace_position(changes,count,list[i].pos);
 		list[i].goal = -1;
 	}
 	free(changes);

@@ -32,7 +32,7 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Find Previous | Shift+F3 | Select the previous match. |
 | Global Search | Ctrl+Shift+F | Search workspace files with fuzzy matching or regex. |
 | Go to Symbol | Ctrl+Shift+O | Filter symbols in the current file or the workspace. |
-| Go to Definition | Ctrl+U | Jump to a likely C/C++ definition for the identifier at the caret or pointer. |
+| Go to Definition | Ctrl+O | Jump to a likely C/C++ definition for the identifier at the caret or pointer. |
 | Show Function Hints | Hold Alt | Show parameter names and types inline at C/C++ calls. |
 | Go to Line | Ctrl+G | Jump to the start of a numbered line. |
 | Go to Function Start | Ctrl+J | Jump to the function declaration. Press again to jump to its closing brace. |
@@ -72,7 +72,7 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Document Start / End | Ctrl+Home / Ctrl+End | Jump to the beginning or end of the document. |
 | Extend Selection | Shift+movement key or Shift+click | Select from the anchor to the new caret position. Dragging also selects text. |
 | New Line | Enter | Start a line with matching indentation. |
-| Insert Tab | Tab | Insert a tab or advance to the next snippet stop. |
+| Insert Tab | Tab | Indent a multiline selection, insert a tab or advance to the next snippet stop. |
 | Unindent | Shift+Tab | Remove one leading tab per selected line or cursor line, or go back one snippet stop. |
 | Delete Character | Backspace / Delete | Delete before or after the caret. |
 | Delete by Word | Ctrl+Backspace / Ctrl+Delete | Delete to the previous or next word boundary. |
@@ -90,6 +90,8 @@ Use Windows 10 or 11 with the system ICU library (`icu.dll`), Visual Studio 2022
 ```
 
 The `src/` directory contains the editor's C source, headers, tests, shaders, resource script and icon. Run `build.bat` from the project root. The script uses the current Visual Studio developer environment or locates one with `vswhere`. It writes generated shader headers and build outputs to `build/`. The Windows SDK resource compiler embeds the T icon (`src/tkeditor.ico`, ten sizes from 16 to 256 pixels) and the root `.tkeditor.example` template through `src/tkeditor.rc`. After the build and any requested tests succeed, the script copies `tkeditor.exe` to the project root. The executable needs no external icon, shader files or font atlas.
+
+You can rebuild while the root `tkeditor.exe` is running. If Windows blocks overwriting it, the script moves the old executable to `build/tkeditor-old-*.exe` and installs the new one. Open sessions keep running the old version until you restart them.
 
 Run `.\build.bat test` to rebuild and run the tests. They exercise range edits, selection restoration, undo branches, line indexing across 5,000 edits, tabs and surrogate pairs. A hidden Win32 window receives keyboard input. The tests read rendered glyphs back from Direct3D and check resizing. Native dialogs and the system clipboard still require manual testing.
 
@@ -552,7 +554,9 @@ Typing, pasting, deleting, navigating and Shift selection apply at every cursor.
 
 ### Indentation and line edits
 
-Shift+Tab (`unindent`) removes one tab from the start of each line touched by a selection or cursor. Lines starting with spaces stay unchanged. A selection ending at the start of a line excludes that line. Shared lines change only once. One undo restores all affected lines, cursors and selections.
+When any selection spans a line break, Tab adds one leading tab to each line touched by a selection or cursor, including blank lines. Otherwise Tab inserts a tab at each cursor or replaces each single-line selection. Active snippet stops take priority.
+
+Shift+Tab (`unindent`) removes one leading tab per selected line or cursor line. Lines starting with spaces stay unchanged. For both indentation commands, a selection ending at the start of a line excludes that line. Shared lines change only once. One undo restores all affected lines, cursors and selections.
 
 Ctrl+7 (`scope_up`) uses the full indentation of the current line, even when the caret is in leading whitespace. It skips blank lines and lines at the same or deeper indentation. Each press moves to the nearest less-indented line above, preserving the preferred column. If none exists, the caret stays put.
 
@@ -562,7 +566,7 @@ Each cursor skips blank lines and lines indented more or less than the target. T
 
 Enter copies the current line's leading tabs and spaces exactly, including mixed indentation. Splitting inside the indentation copies only the whitespace before the caret. Undo removes the newline and its automatic indentation together.
 
-Press Enter between adjacent braces in `{}` to expand the block. The caret lands on a new line indented one extra tab. The closing brace moves to its own line at the original indentation. Undo and redo treat the expansion as one edit.
+Press Enter immediately after `{` to start a new line indented one extra tab. If the caret is between adjacent braces in `{}`, the closing brace also moves to its own line at the original indentation. Undo and redo treat the expansion as one edit.
 
 Line moves, duplications, deletions and comment toggles include partially selected lines. If the selection ends at column 1, the last line stays untouched. With no selection, these commands use the caret's line. The selection follows the moved block or the new copy, retaining its direction. One undo restores the original lines, carets and selections.
 

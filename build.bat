@@ -14,7 +14,17 @@ if /i "%1"=="test" (
 	cl /nologo /std:c17 /utf-8 /O2 /W4 /DUNICODE /D_UNICODE /Fo:build\tests.obj /Fe:build\tests.exe src\tests.c build\tkeditor.res user32.lib gdi32.lib comdlg32.lib d3d11.lib dxguid.lib /link /SUBSYSTEM:CONSOLE || exit /b 1
 	build\tests.exe || exit /b 1
 )
-copy /y build\tkeditor.exe tkeditor.exe >nul || exit /b 1
+rem A running editor can be renamed while Windows blocks overwriting it.
+set "previous=build\tkeditor-old-%RANDOM%-%RANDOM%.exe"
+copy /y build\tkeditor.exe tkeditor.exe >nul 2>nul || (
+	if exist "%previous%" exit /b 1
+	copy /y build\tkeditor.exe build\tkeditor-new.exe >nul || exit /b 1
+	move tkeditor.exe "%previous%" >nul || exit /b 1
+	move build\tkeditor-new.exe tkeditor.exe >nul || (
+		move "%previous%" tkeditor.exe
+		exit /b 1
+	)
+)
 if not exist .tkeditor (
 	copy .tkeditor.example .tkeditor >nul || exit /b 1
 )

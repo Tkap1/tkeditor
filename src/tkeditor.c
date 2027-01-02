@@ -1051,7 +1051,7 @@ static BOOL save_document(BOOL as)
 	}
 	const FileVersion *expected = error ? NULL : &current;
 	if (enabled_setting(settings[0].trim_whitespace_on_save,settings[1].trim_whitespace_on_save) &&
-		!trim_whitespace(FALSE)) return report(ERROR_OUTOFMEMORY);
+		!edit_whitespace(trim_trailing)) return report(ERROR_OUTOFMEMORY);
 	error = save_version(&doc, name, expected, &disk_version);
 	if (doc.cp1252 && error == ERROR_NO_UNICODE_TRANSLATION) {
 		if (MessageBoxW(window,L"Some characters cannot be saved in Windows-1252. Save as UTF-8 instead?",
@@ -1491,18 +1491,16 @@ static BOOL newline_change(Change *c)
 {
 	int pos = c->a, row = row_of(&doc,pos), start = doc.lines[row];
 	int indent = indentation_at(row,pos), eol = doc.crlf ? 2 : 1;
-	BOOL block = pos == c->b && pos > start && doc.text[pos-1] == '{' && doc.text[pos] == '}';
+	BOOL after_brace = pos == c->b && pos > start && doc.text[pos-1] == '{';
 	int prefix = eol+indent;
-	c->length = block ? 2*prefix+1 : prefix;
-	c->trailing = block ? prefix : 0;
+	c->trailing = after_brace && doc.text[pos] == '}' ? prefix : 0;
+	c->length = prefix+after_brace+c->trailing;
 	wchar_t *text = malloc(c->length*sizeof(*text));
 	if (!text) return FALSE;
 	wmemcpy(text,doc.crlf ? L"\r\n" : L"\n",eol);
 	wmemcpy(text+eol,doc.text+start,indent);
-	if (block) {
-		text[prefix] = '\t';
-		wmemcpy(text+prefix+1,text,prefix);
-	}
+	if (after_brace) text[prefix] = '\t';
+	if (c->trailing) wmemcpy(text+prefix+1,text,prefix);
 	c->text = text;
 	return TRUE;
 }
@@ -1795,7 +1793,7 @@ static void command(int id)
 	case cmd_quick_swap: if (d == &doc) edit(NULL,0,quick_swap); break;
 	case cmd_unindent:
 		if (d == &doc) {
-			if (!trim_whitespace(TRUE)) report(ERROR_OUTOFMEMORY);
+			if (!edit_whitespace(unindent_lines)) report(ERROR_OUTOFMEMORY);
 			else reveal();
 		}
 		break;
@@ -2015,6 +2013,10 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		else if (c == '\r' && palette) accept_result(selected);
 		else if (c == '\r') edit(NULL,0,newline);
 		else if (c == '\t' && !palette && snippet.count) jump_stop(GetKeyState(VK_SHIFT) < 0);
+		else if (c == '\t' && !palette && multiline_selection()) {
+			if (!edit_whitespace(indent_lines)) report(ERROR_OUTOFMEMORY);
+			else reveal();
+		}
 		else if (c == '\t' || (c >= 32 && c != 127)) edit(&c, 1, 0);
 		return 0;
 	}
