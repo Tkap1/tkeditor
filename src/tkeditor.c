@@ -14,6 +14,7 @@ static UINT document_id;
 static wchar_t path[MAX_PATH];
 static FileVersion disk_version;
 static wchar_t root[MAX_PATH];
+static wchar_t session_file[MAX_PATH];
 static int top, left, rows, client_width, goal = -1;
 static double scroll_offset, cursor_smoothness, scroll_smoothness;
 #define DEFAULT_TRAIL_DURATION 0.2
@@ -26,7 +27,7 @@ static BOOL report(DWORD error);
 static void command(int id);
 static void refresh_snippets(void);
 static void refresh_search(void);
-enum DocumentMode { new_buffer, open_existing };
+enum DocumentMode { new_buffer, open_existing, restore_tab };
 static void change_document(enum DocumentMode mode, const wchar_t *file);
 static void activate_tab(int index);
 
@@ -243,6 +244,7 @@ typedef struct {
 	Caret *carets;
 	SnippetState snippet;
 	VisitFile *visit;
+	UINT last_active;
 } Tab;
 static Tab *tabs;
 static int tab_count = 1, active_tab, first_tab;
@@ -251,6 +253,18 @@ static int untitled = 1, next_untitled = 2;
 static const wchar_t *tab_path(int i)
 {
 	return i == active_tab ? path : tabs[i].name;
+}
+
+static const wchar_t *tab_label(int i)
+{
+	const wchar_t *name = tab_path(i);
+	if (*name) {
+		const wchar_t *slash = wcsrchr(name,L'\\');
+		return slash ? slash+1 : name;
+	}
+	static wchar_t blank[32];
+	swprintf_s(blank,_countof(blank),L"Untitled-%d",i == active_tab ? untitled : tabs[i].untitled);
+	return blank;
 }
 
 static Document *tab_document(int i)
@@ -590,13 +604,7 @@ static void paint_tabs(int width)
 		}
 		draw_quad(x,0,size-1,height,background,0);
 		if (active) draw_quad(x,0,size-1,2,RGB(64,175,245),0);
-		const wchar_t *name = wcsrchr(tab_path(i),L'\\');
-		wchar_t blank[32];
-		if (name) ++name;
-		else {
-			swprintf_s(blank,_countof(blank),L"Untitled-%d",active ? untitled : tabs[i].untitled);
-			name = blank;
-		}
+		const wchar_t *name = tab_label(i);
 		int cells = (size-4*pad)/gpu.cw;
 		if (cells >= 8 && (int)wcslen(name) > cells) {
 			draw_label(0,x+pad,7,name,cells-5,ink,NULL);
@@ -1120,7 +1128,7 @@ static void activate_tab(int index)
 	close_palette();
 	if (index == active_tab) return;
 	Tab *old = &tabs[active_tab];
-	*old = (Tab){doc,disk_version,{0},top,left,goal,caret_count,primary_index,untitled,carets,snippet,visit_file};
+	*old = (Tab){doc,disk_version,{0},top,left,goal,caret_count,primary_index,untitled,carets,snippet,visit_file,document_id+1};
 	wcscpy_s(old->name,MAX_PATH,path);
 	active_tab = index;
 	Tab *next = &tabs[index];
@@ -1213,19 +1221,23 @@ static void change_document(enum DocumentMode mode, const wchar_t *file)
 		DWORD length = GetFullPathNameW(file, MAX_PATH, name, NULL);
 		if (!length || length >= MAX_PATH) { report(ERROR_BAD_PATHNAME); return; }
 	} else if (mode == open_existing && !choose_file(name, FALSE)) return;
-	if (mode == new_buffer) {
+	if (!*name) {
+		assert(mode != open_existing);
 		if (!init_document(&next.buffer,NULL,0)) { report(ERROR_OUTOFMEMORY); return; }
 		next.untitled = next_untitled++;
 	} else {
 		int index = find_tab(name);
 		if (index >= 0) {
+			if (mode == restore_tab) return;
 			activate_tab(index);
 			remember_open(name);
 			return;
 		}
-		if (!report(load_version(&next.buffer,name,&next.version))) return;
+		DWORD error = load_version(&next.buffer,name,&next.version);
+		if (mode == restore_tab && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)) return;
+		if (!report(error)) return;
 	}
-	BOOL reuse = mode != new_buffer && tab_count == 1 && !*path && !doc.length && !doc.serial && !doc.bookmarks.count;
+	BOOL reuse = mode == open_existing && tab_count == 1 && !*path && !doc.length && !doc.serial && !doc.bookmarks.count;
 	Tab *space = realloc(tabs,(tab_count+1)*sizeof(Tab));
 	if (!space) { release_tab(&next); report(ERROR_OUTOFMEMORY); return; }
 	tabs = space;
@@ -1233,8 +1245,56 @@ static void change_document(enum DocumentMode mode, const wchar_t *file)
 	tabs[tab_count++] = next;
 	activate_tab(tab_count-1);
 	if (reuse) close_tab(0);
-	if (*path) remember_open(path);
+	if (mode == open_existing) remember_open(path);
 	reveal();
+}
+
+// One line per tab in strip order. An empty path represents an untitled buffer.
+static void save_session(int selected_tab)
+{
+	if (!*session_file) return;
+	assert(selected_tab >= 0 && selected_tab < tab_count);
+	Document data;
+	BOOL ok = init_document(&data,root,(int)wcslen(root));
+	if (tab_count > 1 || *path) {
+		for (int i = 0; ok && i < tab_count; ++i) {
+			wchar_t line[MAX_PATH+2];
+			int n = swprintf_s(line,_countof(line),L"\n%c%s",i == selected_tab ? '*' : '-',tab_path(i));
+			ok = splice(&data,data.length,data.length,line,n);
+		}
+	}
+	report(ok ? save_file(&data,session_file) : ERROR_OUTOFMEMORY);
+	destroy_document(&data);
+}
+
+static void restore_session(void)
+{
+	if (!*session_file) return;
+	assert(tab_count == 1 && !*path && !doc.length);
+	Document data = {0};
+	DWORD error = load_file(&data,session_file);
+	if (error == ERROR_FILE_NOT_FOUND) return;
+	if (error) { session_file[0] = 0; report(error); return; }
+	data.text[line_end(&data,0)] = 0;
+	if (_wcsicmp(data.text,root)) error = ERROR_INVALID_DATA;
+	int target = 1;
+	for (int i = 1; !error && i < data.count; ++i) {
+		wchar_t *line = data.text+data.lines[i];
+		data.text[line_end(&data,i)] = 0;
+		if ((*line != '*' && *line != '-') || wcslen(line+1) >= MAX_PATH) {
+			error = ERROR_INVALID_DATA;
+			break;
+		}
+		int before = tab_count;
+		change_document(restore_tab,line[1] ? line+1 : NULL);
+		if (*line == '*' && tab_count > before) target = active_tab;
+	}
+	destroy_document(&data);
+	if (error) { session_file[0] = 0; report(error); }
+	if (tab_count > 1) {
+		activate_tab(target);
+		close_tab(0); // Drop the startup buffer only after a tab has loaded.
+	}
 }
 
 static void switch_header_source(void)
@@ -1872,7 +1932,21 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 	static wchar_t high;
 	static int wheel;
 	if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
-		int id = bound_command(current_hotkey((UINT)w));
+		UINT key = current_hotkey((UINT)w);
+		int id = bound_command(key);
+		BOOL ctrl = (HIWORD(key) & ~MOD_SHIFT) == MOD_CONTROL;
+		BOOL backward = w == VK_TAB && (HIWORD(key) & MOD_SHIFT);
+		if (palette == tab_palette) {
+			if (w == VK_ESCAPE) close_palette();
+			else if (ctrl && (w == VK_TAB || w == VK_UP || w == VK_DOWN))
+				select_result((selected+(backward || w == VK_UP ? results-1 : 1))%results);
+			return 0;
+		}
+		if (!id && ctrl && w == VK_TAB) {
+			show_palette(tab_palette);
+			if (palette == tab_palette && backward) select_result(results-2);
+			return 0;
+		}
 		if (id) {
 			if ((l & (1L<<30)) && !repeat_command(id)) return 0;
 			if (id == cmd_line_cursors && palette) close_palette();
@@ -1895,6 +1969,7 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		// Unbound Alt combinations must not trigger Windows menu or close commands.
 		return 0;
 	case WM_SYSKEYUP: case WM_KEYUP:
+		if (w == VK_CONTROL && palette == tab_palette) { accept_result(selected); return 0; }
 		if (w == hint_key) { hint_key = 0; hide_hints(); return 0; }
 		break;
 	case WM_KEYDOWN:
@@ -1908,6 +1983,7 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		if (!palette || !palette_key((int)w)) key_down((int)w);
 		return 0;
 	case WM_CHAR: {
+		if (palette == tab_palette) return 0;
 		wchar_t c = (wchar_t)w;
 		wchar_t pair[] = {high, c};
 		high = 0;
@@ -1947,11 +2023,12 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 				if (y < p.list+p.visible*p.row) {
 					int hit = first_result+(y-p.list)/p.row;
 					if (hit >= results) return 0;
-					if (search_dialog()) select_result(hit);
+					if (search_dialog() || palette == tab_palette) select_result(hit);
 					else accept_result(hit);
 				}
 				return 0;
 			}
+			if (palette == tab_palette) return 0;
 			if (down && search_dialog() && y >= p.list-p.row) {
 				toggle_search_mode();
 				return 0;
@@ -2019,7 +2096,9 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		}
 		return 0;
 	case WM_SETFOCUS: if (gpu.cw) reset_blink(); return 0;
-	case WM_KILLFOCUS: hint_key = 0; hide_hints(); KillTimer(hwnd, 1); high = 0; redraw(); return 0;
+	case WM_KILLFOCUS:
+		if (palette == tab_palette) close_palette();
+		hint_key = 0; hide_hints(); KillTimer(hwnd, 1); high = 0; redraw(); return 0;
 	case search_finished: if (worker) poll_search(); return 0;
 	case python_finished: finish_python(); return 0;
 	case settings_changed:
@@ -2044,9 +2123,11 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		ValidateRect(hwnd,NULL);
 		redraw();
 		return 0;
-	case WM_CLOSE:
-		if (can_exit()) { save_bookmarks(); DestroyWindow(hwnd); }
+	case WM_CLOSE: {
+		int selected_tab = active_tab; // Save prompts can activate other tabs.
+		if (can_exit()) { save_session(selected_tab); save_bookmarks(); DestroyWindow(hwnd); }
 		return 0;
+	}
 	case WM_DESTROY: PostQuitMessage(0); return 0;
 	}
 	return DefWindowProcW(hwnd, msg, w, l);
@@ -2179,18 +2260,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 			L"tkeditor",MB_ICONWARNING);
 	if (*root) {
 		wchar_t name[MAX_PATH];
-		bookmark_filename(name,root);
+		workspace_filename(name,root,L"bookmarks");
 		user_file(bookmark_file,name);
 		if (*bookmark_file) load_bookmarks();
+		workspace_filename(name,root,L"session");
+		user_file(session_file,name);
 	}
 	if (!start_settings_watch(window))
 		MessageBoxW(window,L"Could not start settings hot reload.",L"tkeditor",MB_ICONWARNING);
 	startup_settings();
 	SetTimer(window, 2, 500, NULL);
+	restore_session();
 	if (*file) change_document(open_existing,file);
-	else if (*root) command(cmd_open);
+	else if (*root && tab_count == 1 && !*path) command(cmd_open);
 	record_position();
-	ShowWindow(window, show);
+	ShowWindow(window, show == SW_SHOWNORMAL || show == SW_SHOWDEFAULT ? SW_SHOWMAXIMIZED : show);
 	reveal();
 	// Warm up only the interpreter, never execute a snippet on startup.
 	for (int i = 0; i < settings[0].snippet_count; ++i) {

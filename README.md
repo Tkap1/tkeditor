@@ -19,6 +19,7 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Open File | Ctrl+P | Filter workspace files by name or browse with the Windows file dialog. |
 | Switch Between Header and Source | Ctrl+I | Open the matching C/C++ file in the same folder. |
 | Previous / Next Tab | Ctrl+Page Up / Ctrl+Page Down | Cycle through open tabs. |
+| Switch Tab | Ctrl+Tab / Ctrl+Shift+Tab | Choose an open tab by recent use. Release Ctrl to switch. |
 | Save | Ctrl+S | Write the active file, choosing a name if needed. |
 | Save As | — | Save the active document under a different name or path. |
 | Close File | Ctrl+W | Close the active tab. |
@@ -39,10 +40,10 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Go Forward | Alt+Right | Revisit the next position in cursor history. |
 | Toggle Line Bookmark | Ctrl+Shift+X | Mark or unmark the primary caret's line. |
 | Next Bookmark | Ctrl+Shift+C | Cycle through marked lines across files. |
-| Insert Snippet | Ctrl+Y | Insert a text template with Tab stops. |
+| Insert Snippet | Ctrl+L | Insert a text template with Tab stops. |
 | Run Python Snippet | — | Choose and run a script from settings. |
 | Undo | Ctrl+Z | Reverse the last edit. |
-| Redo | Ctrl+Shift+Z | Reapply an undone edit. |
+| Redo | Ctrl+Y / Ctrl+Shift+Z | Reapply an undone edit. |
 | Select All | Ctrl+A | Select the entire document. |
 | Cut | — | Move selected text to the clipboard. |
 | Copy | Ctrl+C | Copy selected text to the clipboard. |
@@ -95,7 +96,9 @@ Save tests compare the exact bytes on disk against independently prepared files.
 
 ## Launch and browse files
 
-Pass one existing file to open it directly. Its parent folder becomes the working directory for Open File, Global Search and local settings. Pass a directory to open its searchable file list instead. Relative paths resolve from the launching shell. Quote paths containing spaces.
+tkeditor opens maximized by default.
+
+Pass a directory to restore its open tabs. If there are no tabs to restore, tkeditor opens the searchable file list. Pass an existing file to restore its parent folder's session and focus that file, opening it if needed. The launch folder also determines the working directory for Open File, Global Search and local settings. Relative paths resolve from the launching shell. Quote paths containing spaces.
 
 ```powershell
 .\tkeditor.exe .
@@ -106,6 +109,12 @@ Pass one existing file to open it directly. Its parent folder becomes the workin
 ```
 
 With no argument, the editor opens an empty buffer and skips indexing. An invalid path or extra argument causes a startup error.
+
+### Sessions
+
+When you exit, tkeditor remembers the open tabs in strip order and which tab was active before any save prompts. Each launch folder has its own session under `%LOCALAPPDATA%\tkeditor\session-*.txt`. Closing all files clears the list on exit. Launching without a path leaves saved sessions alone.
+
+Files reopen from disk. Missing files are skipped, and untitled tabs alongside other tabs reopen blank. Save changes you want to keep when prompted. The session contains no document contents, undo history or cursor positions.
 
 To open files by double-clicking in Windows Explorer, right-click a file, choose **Open with** and select **Choose another app**. Browse to the project root's `tkeditor.exe` and choose **Always** for that file type. Repeat for other extensions as needed.
 
@@ -122,8 +131,8 @@ The command palette shows the internal name used in `.tkeditor` and the current 
 ```txt
 go_to_line: "CTRL+g";
 save_as: "Ctrl+Shift+S";
-insert_snippet: "Ctrl+Y";
-redo: "Ctrl+Shift+Z";
+insert_snippet: "Ctrl+L";
+redo: "Ctrl+Y, Ctrl+Shift+Z";
 delete_line: null;
 cut: "Ctrl+X";
 ```
@@ -207,7 +216,7 @@ extend_comments: true;
 
 By default, the editor draws a space and a row of hyphens after a comment that ends the line, up to the right edge of the editor or search preview. These marks use the comment color and never enter the document, selection, clipboard, or saved file. Set `extend_comments: false;` to hide them.
 
-In `.txt` files, the editor skips string and comment detection, including visual comment extensions. Apostrophes and URLs stay plain unless a regex rule colors them. Toggle Line Comment still adds and removes `//`.
+In `.txt` and `.md` files, the editor skips string and comment detection, including visual comment extensions. Apostrophes and URLs stay plain unless a regex rule colors them. Toggle Line Comment still adds and removes `//`.
 
 For other files, the editor recognizes single and double quotes and backslash escapes. Comment markers inside quotes stay part of the string, and quotes inside comments stay part of the comment. The editor uses the filename of each open or previewed file and updates the syntax after Save As.
 
@@ -328,6 +337,12 @@ Each launch directory has a separate bookmark file under `%LOCALAPPDATA%\tkedito
 Opening a file adds a tab or activates the existing tab for that full path. The first file replaces the untouched startup buffer. Each tab keeps its edits, undo history, selections, cursors, snippet stops and scroll position. Global Search, Find and Replace, and All Files symbol searches include unsaved edits in indexed files across tabs.
 
 Scroll the mouse wheel over the tab strip to cycle through tabs. Navigation wraps at both ends.
+
+Hold Ctrl and press Tab to show open tabs in order of most recent use, with the current tab last. Each row shows the filename followed by the folder path in a muted color, without a trailing backslash. Long paths are shortened from the left to keep the nearest folders visible.
+
+The first press highlights the previous tab. Keep holding Ctrl and press Tab or Down to move down, or Shift+Tab or Up to move up. Both directions wrap. Starting with Ctrl+Shift+Tab highlights the least recently visited other tab.
+
+Release Ctrl to switch to the highlighted tab. Press Esc or switch to another window to cancel. Moving the highlight leaves the visit order and tab strip unchanged.
 
 A red tab means the file is missing from disk. Its contents stay in memory, and the tab returns to its normal color when the file is restored or saved. A dot independently marks unsaved edits. Clicking anywhere on a tab, including the dot, selects it. Closing the last tab leaves an empty buffer. Closing a modified tab lets you save, discard or cancel. Exiting checks every modified tab.
 
@@ -510,11 +525,11 @@ Press Ctrl+J (`go_to_function_start`) to jump to the same position as clicking t
 
 When the primary caret is inside a function and its declaration scrolls above the viewport, tkeditor shows the signature in the accent color at the top of the editor. Click it to jump to the declaration. Set `show_function_header: false;` in the global or local `.tkeditor` file to hide it. The default is `true`.
 
-The editor looks back through enclosing indentation levels for a name and a parameter list followed by `{` or `:`. A declaration with a return type or keyword takes priority over nested blocks like `for_enum(i, Kind) {`. If all candidates have bare names, the outermost one wins. The editor handles braces on the next line and folds multiline parameters onto one display row. This heuristic can miss unusual declarations or inconsistently indented bodies. It skips `.txt` files.
+The editor looks back through enclosing indentation levels for a name and a parameter list followed by `{` or `:`. A declaration with a return type or keyword takes priority over nested blocks like `for_enum(i, Kind) {`. If all candidates have bare names, the outermost one wins. The editor handles braces on the next line and folds multiline parameters onto one display row. This heuristic can miss unusual declarations or inconsistently indented bodies. It skips `.txt` and `.md` files.
 
 ### Matching braces
 
-Put the primary caret immediately before or after `{` or `}` to highlight both braces in the editor. When two braces touch, the one to the left takes priority. Matching ignores strings and comments in code and treats braces literally in `.txt` files. Unmatched braces stay unchanged. Highlighting works even when closing brace labels are disabled.
+Put the primary caret immediately before or after `{` or `}` to highlight both braces in the editor. When two braces touch, the one to the left takes priority. Matching ignores strings and comments in code and treats braces literally in `.txt` and `.md` files. Unmatched braces stay unchanged. Highlighting works even when closing brace labels are disabled.
 
 ### Closing brace labels
 
@@ -522,7 +537,7 @@ Set `closing_brace_min_lines: 10;` in the global or local `.tkeditor` file to sh
 
 For example, if line 2 reads `if(hello) {` and line 12 reads `}`, the editor displays `if(hello)` beside the closing brace. A standalone `{` uses the preceding nonblank line without trailing comments. If that line contains only a comment or ends in `;`, `{` or `}`, the scope gets no label.
 
-Labels appear on lines containing only `}`, `};` or `},` and whitespace. Matching skips strings and comments. Labels stay out of the document and clipboard and are disabled in `.txt` files.
+Labels appear on lines containing only `}`, `};` or `},` and whitespace. Matching skips strings and comments. Labels stay out of the document and clipboard and are disabled in `.txt` and `.md` files.
 
 ### Multiple cursors
 

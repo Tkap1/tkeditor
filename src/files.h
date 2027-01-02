@@ -21,7 +21,7 @@ static CommentStyle comment_style(const wchar_t *path)
 		!_wcsicmp(name,L"Dockerfile") || !_wcsicmp(name,L".gitignore")) return hash_comments;
 	const wchar_t *ext = wcsrchr(name,'.');
 	if (!ext) return slash_comments;
-	if (!_wcsicmp(ext,L".txt")) return plain_text;
+	if (!_wcsicmp(ext,L".txt") || !_wcsicmp(ext,L".md")) return plain_text;
 	if (!_wcsicmp(ext,L".sql")) return sql_comments;
 	if (!_wcsicmp(ext,L".lua") || !_wcsicmp(ext,L".hs")) return dash_comments;
 	for (int i = 0; i < (int)_countof(hash); ++i)

@@ -1,7 +1,7 @@
 #pragma once
 
 typedef struct { int index, score; } Match;
-static enum Palette { hidden, action_palette, file_palette, line_palette, snippet_palette, python_palette, search_palette, symbol_palette, find_palette, replace_palette } palette;
+static enum Palette { hidden, action_palette, file_palette, line_palette, snippet_palette, python_palette, search_palette, symbol_palette, find_palette, replace_palette, tab_palette } palette;
 static const Snippet **choices;
 static int choice_count;
 static FileIndex files;
@@ -55,6 +55,7 @@ static void filter_palette(BOOL typing);
 
 static const wchar_t *item_name(int index)
 {
+	if (palette == tab_palette) return tab_label(index);
 	if (palette == symbol_palette) return scan.names[index];
 	if (snippet_picker(palette)) return choices[index]->name;
 	return palette == file_palette ? files.names+files.entries[index].offset : actions[index].name;
@@ -137,6 +138,7 @@ static void rank_recent(void)
 
 static int item_count(enum Palette mode)
 {
+	if (mode == tab_palette) return tab_count;
 	if (mode == symbol_palette && matches) return scan.count;
 	if (snippet_picker(mode)) return choice_count;
 	if (mode == file_palette) return files.count;
@@ -166,6 +168,15 @@ static void filter_palette(BOOL typing)
 		finder.index = typing || !finder.count ? -1 : 0;
 	}
 	if (palette == search_palette) queue_search(typing);
+	if (palette == tab_palette) {
+		// Freeze visit order until Ctrl is released. The active slot sorts last.
+		for (int i = 0; i < count; ++i)
+			matches[results++] = (Match){i,i == active_tab ? 0 : (int)tabs[i].last_active};
+		qsort(matches,results,sizeof(Match),compare_matches);
+		assert(matches[results-1].index == active_tab);
+		redraw();
+		return;
+	}
 	for (int i = 0; i < count; ++i) {
 		int score = match_score(item_name(i), query.text, NULL);
 		if (palette == action_palette && score < 0)
@@ -335,7 +346,8 @@ static void accept_result(int i)
 	if (i < 0 || i >= results) return;
 	if (search_dialog()) { open_hit(i); return; }
 	int index = matches[i].index;
-	if (palette == file_palette) change_document(open_existing, item_name(index));
+	if (palette == tab_palette) activate_tab(index);
+	else if (palette == file_palette) change_document(open_existing, item_name(index));
 	else if (snippet_picker(palette)) {
 		const Snippet *item = choices[index];
 		close_palette();
@@ -472,6 +484,18 @@ static void label(int x, int y, const wchar_t *s, int cells, UINT color, const B
 	draw_label(ui.mask,x,y,s,cells,color,hits);
 }
 
+static void label_tail(int x, int y, const wchar_t *s, int cells, UINT color, const BYTE *hits)
+{
+	if (cells <= 0) return;
+	int length = (int)wcslen(s);
+	if (length > cells) {
+		int skip = length-cells+1;
+		label(x,y,L"…",1,ui.muted,NULL);
+		if (IS_LOW_SURROGATE(s[skip])) ++skip;
+		label(x+gpu.cw,y,s+skip,cells-1,color,hits ? hits+skip : NULL);
+	} else label(x,y,s,cells,color,hits);
+}
+
 static UINT result_color(int span)
 {
 	BOOL gaps = span > query.length && !(palette == search_palette && regex_mode);
@@ -516,14 +540,7 @@ static void paint_search(Layout p, int x)
 			cells = max(0,cells-width-2);
 		}
 		const wchar_t *name = scan.local ? L"" : search_path(hit.file);
-		int skip = max(0,(int)wcslen(name)-cells);
-		if (skip && cells) {
-			label(start,y+4,L"…",1,muted,NULL);
-			++skip;
-			if (IS_LOW_SURROGATE(name[skip])) ++skip;
-		}
-		if (cells) label(start+(skip ? cw : 0),y+4,name+skip,cells-(skip != 0),
-			symbols ? muted : result_color(hit.length),NULL);
+		label_tail(start,y+4,name,cells,symbols ? muted : result_color(hit.length),NULL);
 		label(x+max(0,p.cells-n)*cw,y+4,location,p.cells,i == selected ? accent : muted,NULL);
 	}
 	y = p.list+p.visible*p.row+pad;
@@ -642,7 +659,8 @@ static void paint_palette(double now, BOOL *moving)
 		palette == python_palette ? L"Search Python snippets" :
 		palette == action_palette ? L"Search commands" :
 		files.skipped ? L"Search files (partial index)" : L"Search files";
-	paint_input(p,&query,hint,y,now,moving);
+	if (palette == tab_palette) label(x,y+4,L"Switch tab",p.cells,ui.accent,NULL);
+	else paint_input(p,&query,hint,y,now,moving);
 	if (palette == replace_palette)
 		paint_input(p,&replace_input,L"Replace with",y+p.row+2*pad,now,moving);
 	RECT thumb = scroll_thumb(p);
@@ -668,6 +686,17 @@ static void paint_palette(double now, BOOL *moving)
 		y = p.list+row*p.row;
 		if (i == selected) rounded_box(p.x+pad,y,p.w-2*pad,p.row,4,ui.selection);
 		const wchar_t *name = item_name(index);
+		if (palette == tab_palette) {
+			label_tail(x,y+4,name,p.cells,text_color,NULL);
+			const wchar_t *full = tab_path(index);
+			int column = (int)wcslen(name)+2;
+			if (*full && name != full && column < p.cells) {
+				wchar_t folder[MAX_PATH];
+				wcsncpy_s(folder,MAX_PATH,full,name-full-1);
+				label_tail(x+column*gpu.cw,y+4,folder,p.cells-column,muted,NULL);
+			}
+			continue;
+		}
 		Highlight hits = {0};
 		int score = match_score(name,query.text,&hits);
 		if (palette == action_palette) {
@@ -685,12 +714,9 @@ static void paint_palette(double now, BOOL *moving)
 			if (n && space > 0) label(x+(p.cells-n)*gpu.cw,y+4,shortcut,n,muted,NULL);
 			continue;
 		}
-		int length = (int)wcslen(name);
-		int skip = length > p.cells ? length-p.cells+1 : 0;
-		if (IS_LOW_SURROGATE(name[skip])) ++skip;
-		if (skip) label(x,y+4,L"…",1,muted,NULL);
-		label(x+(skip ? gpu.cw : 0),y+4,name+skip,p.cells,result_color(hits.span),hits.letters+skip);
+		label_tail(x,y+4,name,p.cells,result_color(hits.span),hits.letters);
 		if (palette == python_palette && choices[index]->shortcut) {
+			int length = (int)wcslen(name);
 			const wchar_t *shortcut = choices[index]->shortcut;
 			int n = (int)wcslen(shortcut);
 			if (length+n+2 <= p.cells) label(x+(p.cells-n)*gpu.cw,y+4,shortcut,n,muted,NULL);

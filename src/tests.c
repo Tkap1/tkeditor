@@ -1068,7 +1068,7 @@ static void line_comment_tests(void)
 	press_ctrl(VK_OEM_2,FALSE);
 	assert(!wcscmp(doc.text,sample) && doc.cursor == 4);
 
-	doc.comments = comment_style(L"notes.txt");
+	doc.comments = comment_style(L"notes.md");
 	command(cmd_toggle_comment);
 	assert(!wcscmp(doc.text,L"\t  // foo\r\n  // // bar\nlast"));
 	command(cmd_toggle_comment);
@@ -1176,7 +1176,7 @@ static void multiple_cursors(void)
 		assert(carets[i].anchor == line_end(&doc,i));
 		assert(carets[i].pos == carets[i].anchor-1);
 	}
-	press_ctrl('Z',TRUE);
+	press_ctrl('Y',FALSE);
 	assert(caret_count == 3 && carets[0].pos == carets[0].anchor);
 	press_ctrl('Z',TRUE);
 	assert(!wcscmp(doc.text,sample) && caret_count == 3);
@@ -1853,6 +1853,11 @@ static void header_source_tests(void)
 		press_ctrl('I',FALSE);
 		assert(GetFullPathNameW(second,MAX_PATH,expected,NULL) && !wcscmp(path,expected));
 		assert(tab_count == 2);
+		press_ctrl(VK_TAB,FALSE);
+		assert(palette == tab_palette && !wcscmp(item_name(active_tab),wcsrchr(second,L'\\')+1));
+		assert(!wcscmp(item_name(matches[0].index),wcsrchr(from,L'\\')+1));
+		assert(paint(640,480));
+		press_ctrl(VK_ESCAPE,FALSE);
 		press_ctrl(VK_PRIOR,FALSE);
 		assert(wcsstr(path,from) && doc.saved != doc.revision && !wcscmp(doc.text,L"xsample"));
 		expected_detail = L"Save changes";
@@ -1960,6 +1965,47 @@ static void navigation_tests(void)
 static void tab_tests(void)
 {
 	assert(tab_count == 1 && !*path);
+	press_ctrl(VK_TAB,FALSE);
+	assert(palette == tab_palette && results == 1 && !selected);
+	SendMessageW(window,WM_KEYUP,VK_CONTROL,0);
+	assert(!palette && !doc.length);
+	command(cmd_new);
+	command(cmd_new);
+	activate_tab(0);
+	activate_tab(1);
+	press_ctrl(VK_TAB,FALSE);
+	assert(palette == tab_palette && results == 3 && !selected && active_tab == 1);
+	assert(matches[0].index == 0 && matches[1].index == 2 && matches[2].index == 1);
+	assert(!wcscmp(item_name(0),L"Untitled-1") && paint(640,480));
+	press_ctrl(VK_UP,FALSE);
+	assert(selected == 2 && active_tab == 1);
+	press_ctrl(VK_DOWN,FALSE);
+	assert(!selected && active_tab == 1);
+	press_ctrl(VK_TAB,TRUE);
+	assert(selected == 2);
+	SendMessageW(window,WM_KEYUP,VK_SHIFT,0);
+	assert(palette == tab_palette && active_tab == 1);
+	press_ctrl(VK_TAB,FALSE);
+	assert(!selected);
+	press_ctrl(VK_DOWN,FALSE);
+	assert(selected == 1 && active_tab == 1);
+	SendMessageW(window,WM_KEYUP,VK_CONTROL,0);
+	assert(!palette && active_tab == 2);
+	press_ctrl(VK_TAB,FALSE);
+	assert(matches[selected].index == 1);
+	SendMessageW(window,WM_KEYUP,VK_CONTROL,0);
+	assert(!palette && active_tab == 1);
+	press_ctrl(VK_TAB,TRUE);
+	assert(matches[selected].index == 0);
+	press_ctrl(VK_ESCAPE,FALSE);
+	assert(!palette && active_tab == 1);
+	press_ctrl(VK_TAB,FALSE);
+	SendMessageW(window,WM_KILLFOCUS,0,0);
+	SendMessageW(window,WM_KEYUP,VK_CONTROL,0);
+	assert(!palette && active_tab == 1);
+	close_tab(2);
+	close_tab(1);
+	assert(tab_count == 1 && !active_tab);
 	edit(L"one\ntwo",7,0);
 	command(cmd_all);
 	command(cmd_line_cursors);
@@ -2195,11 +2241,11 @@ static void hint_tests(void)
 static void bookmark_tests(void)
 {
 	wchar_t first[MAX_PATH], second[MAX_PATH];
-	bookmark_filename(first,root);
+	workspace_filename(first,root,L"bookmarks");
 	wchar_t workspace[MAX_PATH], other[MAX_PATH];
 	wcscpy_s(workspace,MAX_PATH,root);
 	assert(GetFullPathNameW(L"sub dir",MAX_PATH,other,NULL));
-	bookmark_filename(second,other);
+	workspace_filename(second,other,L"bookmarks");
 	assert(wcscmp(first,second));
 	wcscpy_s(bookmark_file,MAX_PATH,first);
 	Document sample;
@@ -2266,6 +2312,47 @@ static void bookmark_tests(void)
 	assert(DeleteFileW(bookmark_file) && DeleteFileW(L"marks file.txt"));
 	bookmark_file[0] = 0;
 	puts("Bookmarks, cross-file navigation, edits and workspace persistence passed");
+}
+
+static void session_tests(void)
+{
+	assert(tab_count == 1 && !*path && !doc.length && *root);
+	workspace_filename(session_file,root,L"session");
+	restore_session();
+	assert(tab_count == 1 && !*path);
+	assert(!save_file(&doc,L"temporary.txt"));
+	change_document(open_existing,L"another.txt");
+	change_document(open_existing,L"temporary.txt");
+	change_document(open_existing,L"sub dir\\deep\\café.txt");
+	activate_tab(1);
+	save_session(active_tab);
+	while (tab_count > 1) command(cmd_close);
+	command(cmd_close);
+	restore_session();
+	assert(tab_count == 3 && active_tab == 1 && !wcscmp(tab_label(1),L"temporary.txt"));
+	assert(!wcscmp(tab_label(0),L"another.txt") && !wcscmp(tab_label(2),L"café.txt"));
+	change_document(open_existing,L"another.txt");
+	assert(tab_count == 3 && !active_tab);
+	while (tab_count > 1) command(cmd_close);
+	command(cmd_close);
+	assert(DeleteFileW(L"temporary.txt"));
+	restore_session();
+	assert(tab_count == 2 && !active_tab && !wcscmp(tab_label(1),L"café.txt"));
+	close_tab(0);
+	command(cmd_new);
+	save_session(active_tab);
+	command(cmd_close);
+	command(cmd_close);
+	restore_session();
+	assert(tab_count == 2 && active_tab == 1 && !*path && !wcscmp(tab_label(0),L"café.txt"));
+	command(cmd_close);
+	command(cmd_close);
+	save_session(active_tab);
+	restore_session();
+	assert(tab_count == 1 && !*path && !doc.length);
+	assert(DeleteFileW(session_file));
+	session_file[0] = 0;
+	puts("Session tab order, active tab, missing files, untitled and closed tabs passed");
 }
 
 static void navigation(void)
@@ -2414,6 +2501,7 @@ static void navigation(void)
 	definition_tests();
 	hint_tests();
 	bookmark_tests();
+	session_tests();
 	assert(DeleteFileW(L"another.txt"));
 	assert(DeleteFileW(L"archive.txt"));
 	assert(DeleteFileW(L"sub dir\\deep\\café.txt"));
@@ -2734,6 +2822,7 @@ static void syntax_colors(void)
 	assert(comment_style(L"src.py/unknown") == slash_comments);
 	assert(comment_style(L".tkeditor") == hash_comments);
 	assert(comment_style(L"settings.txt") == plain_text);
+	assert(comment_style(L"README.Md") == plain_text);
 	assert(comment_style(L"build.sh") == hash_comments);
 	assert(comment_style(L"config.YML") == hash_comments);
 	assert(comment_style(L"test.lua") == dash_comments);
@@ -2976,7 +3065,8 @@ static void keybinding_tests(void)
 	write_rules(0,L"go_to_line: \"CTRL+j\";\ncommand_palette: \"F8\";\nexit: null;\n"
 		L"show_function_hints: \"F9\";\nnew_file: \"Alt+N\";\nredo: \"Ctrl+R\";");
 	assert(!settings[0].error_line && !wcscmp(shortcuts[cmd_line],L"CTRL+j"));
-	assert(bound_command(parse_hotkey(L"Ctrl+Y")) == cmd_snippet && !bound_command(parse_hotkey(L"Ctrl+Shift+Z")));
+	assert(bound_command(parse_hotkey(L"Ctrl+L")) == cmd_snippet);
+	assert(!bound_command(parse_hotkey(L"Ctrl+Y")) && !bound_command(parse_hotkey(L"Ctrl+Shift+Z")));
 	assert(!bound_command(parse_hotkey(L"Ctrl+O")));
 	press_ctrl('G',FALSE);
 	press_key(VK_F1,FALSE,FALSE);
@@ -3249,7 +3339,7 @@ static void snippet_tests(void)
 	SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
 	assert(!wcscmp(doc.text,L"\told") && doc.anchor == 1 && doc.cursor == 4);
 	doc.crlf = FALSE;
-	press_ctrl('Y', FALSE);
+	press_ctrl('L', FALSE);
 	assert(palette == snippet_palette && !query.length);
 	type_query(L"fori\r");
 	assert(!palette && snippet.count == 5 && doc.cursor == 9);
@@ -3564,7 +3654,7 @@ static void python_tests(void)
 	assert(!settings[0].error_line && settings[0].snippet_count == 5);
 	assert(parse_hotkey(L"CTRL+Shift+e") == MAKELONG('E',MOD_CONTROL|MOD_SHIFT));
 	assert(!parse_hotkey(L"Ctrl+Ctrl+F4") && !parse_hotkey(L"E") && !parse_hotkey(L"F25"));
-	press_ctrl('Y',FALSE);
+	press_ctrl('L',FALSE);
 	assert(results == 1 && !wcscmp(item_name(matches[0].index),L"plain"));
 	close_palette();
 	press_palette(TRUE);

@@ -121,13 +121,13 @@ static void next_bookmark(void)
 	center_selection(pos,pos);
 }
 
-static void bookmark_filename(wchar_t *name, const wchar_t *directory)
+static void workspace_filename(wchar_t *name, const wchar_t *directory, const wchar_t *kind)
 {
 	wchar_t key[MAX_PATH];
 	wcscpy_s(key,MAX_PATH,directory);
 	int length = (int)wcslen(key);
 	CharUpperBuffW(key,length);
-	swprintf_s(name,MAX_PATH,L"bookmarks-%016llx.txt",fingerprint(key,length));
+	swprintf_s(name,MAX_PATH,L"%s-%016llx.txt",kind,fingerprint(key,length));
 }
 
 static void load_bookmarks(void)
