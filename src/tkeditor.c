@@ -51,13 +51,20 @@ static void settings_warning(int i, wchar_t *warning, size_t capacity)
 
 static void title(void)
 {
-	wchar_t caption[MAX_PATH+320], warning[272] = {0}, size[16] = {0};
+	wchar_t caption[2*MAX_PATH+320], warning[272] = {0}, size[16] = {0};
+	wchar_t cwd[MAX_PATH];
+	const wchar_t *directory = root;
+	if (!*root) {
+		DWORD length = GetCurrentDirectoryW(MAX_PATH,cwd);
+		if (length && length < MAX_PATH) directory = cwd;
+	}
 	if (gpu.font_size != default_font_size)
 		swprintf_s(size,_countof(size),L" [%d pt]",gpu.font_size);
 	int layer = settings[1].inherited_count || !settings[0].error_line;
 	if (settings[layer].error_line) settings_warning(layer,warning,_countof(warning));
-	swprintf_s(caption, _countof(caption), L"%s%s \u2014 tkeditor%s%s%s%s",
+	swprintf_s(caption, _countof(caption), L"%s%s \u2014 tkeditor%s%s%s%s%s%s",
 		doc.saved == doc.revision ? L"" : L"*", *path ? path : L"Untitled", size,
+		*directory ? L" \u2014 " : L"",directory,
 		*warning ? L" [" : L"",warning,*warning ? L"]" : L"");
 	SetWindowTextW(window, caption);
 }
@@ -2289,7 +2296,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 			GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED),
 		.hCursor = LoadCursorW(NULL, IDC_IBEAM), .lpszClassName = L"tkeditorWindow"};
 	if (!RegisterClassExW(&cls) || !init_document(&doc, NULL, 0)) return 1;
-	window = CreateWindowW(cls.lpszClassName, L"Untitled \u2014 tkeditor", WS_OVERLAPPEDWINDOW,
+	window = CreateWindowW(cls.lpszClassName, L"", WS_OVERLAPPEDWINDOW,
 		CW_USEDEFAULT, CW_USEDEFAULT, 1000, 720, NULL, NULL, instance, NULL);
 	if (!window || !init_renderer(window)) {
 		MessageBoxW(NULL, L"Could not initialize the window or Direct3D 11.", L"tkeditor", MB_ICONERROR);
@@ -2317,6 +2324,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show)
 	if (!start_settings_watch(window))
 		MessageBoxW(window,L"Could not start settings hot reload.",L"tkeditor",MB_ICONWARNING);
 	startup_settings();
+	title();
 	SetTimer(window, 2, 500, NULL);
 	restore_session();
 	if (*file) change_document(open_existing,file);

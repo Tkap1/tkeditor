@@ -100,7 +100,7 @@ Save tests compare the exact bytes on disk against independently prepared files.
 
 ## Launch and browse files
 
-tkeditor opens maximized by default.
+tkeditor opens maximized by default. The title bar shows the session's full working directory after the editor name, even on untitled tabs. Opening a file in a different folder leaves that directory unchanged. With no launch argument, the title shows the working directory inherited from the launcher.
 
 Pass a directory to restore its open tabs. If there are no tabs to restore, tkeditor opens the searchable file list. Pass an existing file to restore its parent folder's session and focus that file, opening it if needed. The launch folder also determines the working directory for Open File, Global Search and local settings. Relative paths resolve from the launching shell. Quote paths containing spaces.
 

@@ -2539,6 +2539,10 @@ static void navigation(void)
 	assert(!parse_launch(line,file) && !*file);
 	wchar_t current[MAX_PATH];
 	assert(GetCurrentDirectoryW(MAX_PATH, current) && !wcscmp(current, root));
+	wchar_t caption[2*MAX_PATH+320], suffix[MAX_PATH+16];
+	swprintf_s(suffix,_countof(suffix),L"tkeditor \u2014 %s",root);
+	title();
+	assert(GetWindowTextW(window,caption,_countof(caption)) && wcsstr(caption,suffix));
 	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,200));
 	press_ctrl('P', TRUE);
 	assert(!palette && !doc.length);
@@ -2584,6 +2588,7 @@ static void navigation(void)
 	assert(!wcscmp(item_name(matches[0].index),L"sub dir\\deep\\café.txt"));
 	SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
 	assert(!palette && !wcscmp(doc.text,L"nested"));
+	assert(GetWindowTextW(window,caption,_countof(caption)) && wcsstr(caption,suffix));
 	press_palette(FALSE);
 	Layout p = palette_layout();
 	SendMessageW(window, WM_LBUTTONDOWN, 0, MAKELPARAM(p.x+2*pad,p.list+p.row+4));
@@ -4051,9 +4056,11 @@ static void rendering(void)
 		0, 0, 500, 300, NULL, NULL, cls.hInstance, NULL);
 	assert(window && init_renderer(window));
 	title();
-	wchar_t caption[64];
+	wchar_t caption[MAX_PATH+64], expected[MAX_PATH+64], cwd[MAX_PATH];
+	assert(GetCurrentDirectoryW(MAX_PATH,cwd));
+	swprintf_s(expected,_countof(expected),L"Untitled \u2014 tkeditor \u2014 %s",cwd);
 	assert(GetWindowTextW(window,caption,_countof(caption)));
-	assert(!wcscmp(caption,L"Untitled \u2014 tkeditor"));
+	assert(!wcscmp(caption,expected));
 	SendMessageW(window, WM_SIZE, 0, MAKELPARAM(400,200));
 	system_menu_tests();
 	SendMessageW(window, WM_CHAR, 'M', 0);
