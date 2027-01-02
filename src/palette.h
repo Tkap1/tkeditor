@@ -292,14 +292,15 @@ static Layout palette_layout(void)
 	int w = max(1,min((palette == action_palette ? 92 : 80)*gpu.cw,r.right-2*pad));
 	int limit = max(1,min(12,(r.bottom-5*pad-row)/row));
 	int context = 0, extra = 0;
-	if (search_dialog()) {
+	if (search_dialog() || palette == line_palette) {
 		w = max(1,r.right-2*max(pad,r.right/20));
 		int space = r.bottom-2*max(pad,r.bottom/20)-5*pad-2*row;
-		// Split the space below the input evenly, keeping a center preview line.
+		// Keep an odd number of rows so the destination stays centered.
 		context = max(1,space/(2*gpu.ch));
 		if (!(context%2)) --context;
-		limit = max(1,(space-context*gpu.ch)/row);
-		extra = row+pad+context*gpu.ch;
+		limit = palette == line_palette ? 1 : max(1,(space-context*gpu.ch)/row);
+		extra = pad+context*gpu.ch;
+		if (search_dialog()) extra += row;
 	}
 	int visible = max(1,min(results,limit));
 	if (find_dialog()) visible = limit = 2;
@@ -308,7 +309,11 @@ static Layout palette_layout(void)
 	int full_height = 4*pad+row+limit*row+extra;
 	int y = max(0,(r.bottom-full_height)/2);
 	int h = full_height-(limit-visible)*row;
-	return (Layout){(r.right-w)/2,y,w,h,row,y+3*pad+row+(context ? row : 0)+(palette == replace_palette ? extra : 0),
+	if (palette == line_palette && !requested_line()) {
+		h -= extra; // Keep the input fixed while the preview appears and disappears.
+		context = 0;
+	}
+	return (Layout){(r.right-w)/2,y,w,h,row,y+3*pad+row+(search_dialog() ? row : 0)+(palette == replace_palette ? extra : 0),
 		visible,max(1,(w-4*pad)/gpu.cw),context};
 }
 
@@ -502,10 +507,40 @@ static UINT result_color(int span)
 	return gaps ? ui.muted : ui.text;
 }
 
-static void paint_search(Layout p, int x)
+static void paint_preview(Layout p, int x, Document *d, SearchHit hit)
 {
 	UINT muted = ui.muted, accent = ui.accent;
 	int cw = gpu.cw, ch = gpu.ch;
+	int y = p.list+p.visible*p.row+pad;
+	rounded_box(p.x+pad,y,p.w-2*pad,p.context*ch,4,background_color);
+	int pos = hit_position(d,hit);
+	if (pos < 0) { label(x,y,L"Preview unavailable",p.cells,muted,NULL); return; }
+	int gutter = line_number_cells(d->count);
+	int width = p.cells-gutter;
+	if (width < 1) return;
+	int column = column_in_row(d,hit.row,pos);
+	int scroll = max(0,column-width/3);
+	for (int i = 0; i < p.context; ++i) {
+		int row = hit.row+i-p.context/2;
+		if (row < 0 || row >= d->count) continue;
+		int line_y = y+i*ch;
+		if (row == hit.row) draw_quad(p.x+pad,line_y,p.w-2*pad,ch,tint_background(RGB(94,142,188),20),0);
+		if (gutter) {
+			wchar_t number[16];
+			swprintf_s(number,_countof(number),L"%*d",gutter-1,row+1);
+			label(x,line_y,number,gutter,row == hit.row ? accent : muted,NULL);
+		}
+		int origin = x+gutter*cw;
+		paint_line(d,row,origin,line_y,scroll,width-1,pos,pos+hit.length,no_braces);
+		if (row == hit.row && !hit.length)
+			draw_quad(origin+(column-scroll)*cw,line_y,2,ch,accent,0);
+	}
+}
+
+static void paint_search(Layout p, int x)
+{
+	UINT muted = ui.muted, accent = ui.accent;
+	int cw = gpu.cw;
 	int y = p.list-p.row+4;
 	BOOL symbols = palette == symbol_palette;
 	const wchar_t *mode = symbols ? (symbols_all ? L"[F2 All files]" : L"[F2 Current file]") :
@@ -543,32 +578,7 @@ static void paint_search(Layout p, int x)
 		label_tail(start,y+4,name,cells,symbols ? muted : result_color(hit.length),NULL);
 		label(x+max(0,p.cells-n)*cw,y+4,location,p.cells,i == selected ? accent : muted,NULL);
 	}
-	y = p.list+p.visible*p.row+pad;
-	rounded_box(p.x+pad,y,p.w-2*pad,p.context*ch,4,background_color);
-	SearchHit hit = result_hit(selected);
-	Document *d = preview;
-	int pos = hit_position(d,hit);
-	if (pos < 0) { label(x,y,L"Preview unavailable",p.cells,muted,NULL); return; }
-	int gutter = line_number_cells(d->count);
-	int width = p.cells-gutter;
-	if (width < 1) return;
-	int column = column_in_row(d,hit.row,pos);
-	int scroll = max(0,column-width/3);
-	for (int i = 0; i < p.context; ++i) {
-		int row = hit.row+i-p.context/2;
-		if (row < 0 || row >= d->count) continue;
-		int line_y = y+i*ch;
-		if (row == hit.row) draw_quad(p.x+pad,line_y,p.w-2*pad,ch,tint_background(RGB(94,142,188),20),0);
-		if (gutter) {
-			wchar_t number[16];
-			swprintf_s(number,_countof(number),L"%*d",gutter-1,row+1);
-			label(x,line_y,number,gutter,row == hit.row ? accent : muted,NULL);
-		}
-		int origin = x+gutter*cw;
-		paint_line(d,row,origin,line_y,scroll,width-1,pos,pos+hit.length,no_braces);
-		if (row == hit.row && !hit.length)
-			draw_quad(origin+(column-scroll)*cw,line_y,2,ch,accent,0);
-	}
+	paint_preview(p,x,preview,result_hit(selected));
 }
 
 static RECT scroll_thumb(Layout p)
@@ -674,8 +684,10 @@ static void paint_palette(double now, BOOL *moving)
 	if (palette == line_palette) {
 		wchar_t range[64];
 		swprintf_s(range, _countof(range), L"Enter a line number from 1 to %d", doc.count);
-		UINT ink = *query.text && !requested_line() ? ui.error : muted;
+		int line = requested_line();
+		UINT ink = *query.text && !line ? ui.error : muted;
 		label(x,p.list+4,range,p.cells,ink,NULL);
+		if (line) paint_preview(p,x,&doc,(SearchHit){.row = line-1});
 		return;
 	}
 	if (!results) label(x,p.list+4,*query.text ? L"No matches" :

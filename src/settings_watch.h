@@ -35,6 +35,17 @@ static BOOL watch_directory(int layer)
 	return FALSE;
 }
 
+static BOOL notification_contains(DWORD *buffer, const wchar_t *name)
+{
+	FILE_NOTIFY_INFORMATION *entry = (FILE_NOTIFY_INFORMATION *)buffer;
+	for (;;) {
+		if (CompareStringOrdinal(entry->FileName,entry->FileNameLength/sizeof(wchar_t),name,-1,TRUE) == CSTR_EQUAL)
+			return TRUE;
+		if (!entry->NextEntryOffset) return FALSE;
+		entry = (FILE_NOTIFY_INFORMATION *)((BYTE *)entry+entry->NextEntryOffset);
+	}
+}
+
 static BOOL settings_notified(int layer)
 {
 	SettingsWatch *w = &watches[layer];
@@ -46,13 +57,7 @@ static BOOL settings_notified(int layer)
 	}
 	if (!bytes) return TRUE; // Overflow loses filenames. Recheck this layer.
 	const wchar_t *name = wcsrchr(settings_files[layer].file,L'\\')+1;
-	FILE_NOTIFY_INFORMATION *entry = (FILE_NOTIFY_INFORMATION *)w->buffer;
-	for (;;) {
-		if (CompareStringOrdinal(entry->FileName,entry->FileNameLength/sizeof(wchar_t),name,-1,TRUE) == CSTR_EQUAL)
-			return TRUE;
-		if (!entry->NextEntryOffset) return FALSE;
-		entry = (FILE_NOTIFY_INFORMATION *)((BYTE *)entry+entry->NextEntryOffset);
-	}
+	return notification_contains(w->buffer,name);
 }
 
 static DWORD WINAPI watch_settings(void *arg)

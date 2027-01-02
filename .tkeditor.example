@@ -76,6 +76,7 @@ new_file: "Ctrl+N";
 save: "Ctrl+S";
 # save_as: null;
 close_file: "Ctrl+W";
+reopen_closed_file: "Ctrl+Shift+T";
 # open_global_settings: null;
 # open_local_settings: null;
 undo: "Ctrl+Z";

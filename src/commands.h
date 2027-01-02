@@ -1,6 +1,6 @@
 #pragma once
 
-enum { cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close,
+enum { cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close, cmd_reopen,
 	cmd_undo, cmd_redo, cmd_cut, cmd_copy, cmd_paste, cmd_all, cmd_exit, cmd_line, cmd_snippet,
 	cmd_delete_line, cmd_search, cmd_line_cursors, cmd_next_match, cmd_skip_match,
 	cmd_find, cmd_find_replace, cmd_find_next, cmd_find_previous, cmd_global_settings, cmd_local_settings, cmd_symbols, cmd_python,
@@ -39,6 +39,7 @@ static const struct {
 	{cmd_save, L"Save", L"save"},
 	{cmd_as, L"Save As", L"save_as"},
 	{cmd_close, L"Close File", L"close_file"},
+	{cmd_reopen, L"Reopen Closed File", L"reopen_closed_file"},
 	{cmd_global_settings, L"Open Global Settings", L"open_global_settings"},
 	{cmd_local_settings, L"Open Local Settings", L"open_local_settings"},
 	{cmd_undo, L"Undo", L"undo"},

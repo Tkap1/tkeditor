@@ -175,8 +175,12 @@ static DWORD write_version(const wchar_t *path, const void *bytes, DWORD size,
 	if (f == INVALID_HANDLE_VALUE) return GetLastError();
 	DWORD error = write_bytes(f,bytes,size,FALSE);
 	CloseHandle(f);
-	FileVersion written_version = {0}, current;
-	if (!error) error = file_version(temp, &written_version);
+	FileVersion current;
+	if (!error) {
+		f = CreateFileW(temp, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+		if (f == INVALID_HANDLE_VALUE) error = GetLastError();
+	} else f = INVALID_HANDLE_VALUE;
 	DWORD flags = MOVEFILE_WRITE_THROUGH;
 	if (expected) flags |= MOVEFILE_REPLACE_EXISTING;
 	for (DWORD delay = 5; !error; delay *= 2) {
@@ -186,19 +190,28 @@ static DWORD write_version(const wchar_t *path, const void *bytes, DWORD size,
 			if (error) break;
 			if (!same_version(expected, &current)) { error = ERROR_REVISION_MISMATCH; break; }
 		}
-		if (MoveFileExW(temp, path, flags)) break;
+		if (MoveFileExW(temp, path, flags)) {
+			// Last-write watchers need the final name. Keep the handle across
+			// the rename so we never touch a subsequent replacement.
+			FILETIME now;
+			GetSystemTimePreciseAsFileTime(&now);
+			if (!SetFileTime(f,NULL,NULL,&now) || !GetFileInformationByHandle(f,saved))
+				error = GetLastError();
+			CloseHandle(f);
+			return error;
+		}
 		error = GetLastError();
 		if (error == ERROR_SHARING_VIOLATION) {
-			error = write_transacted(path,bytes,size,expected,&written_version);
-			if (!error) { DeleteFileW(temp); break; }
+			error = write_transacted(path,bytes,size,expected,saved);
+			if (!error) break;
 		}
 		if (delay > 80 || (error != ERROR_SHARING_VIOLATION &&
 			error != ERROR_LOCK_VIOLATION && error != ERROR_ACCESS_DENIED)) break;
 		Sleep(delay);
 		error = ERROR_SUCCESS;
 	}
-	if (error) DeleteFileW(temp);
-	else *saved = written_version;
+	if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+	DeleteFileW(temp);
 	return error;
 }
 

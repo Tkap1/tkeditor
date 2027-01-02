@@ -224,10 +224,34 @@ static void save_boundaries(void)
 	puts("Read boundaries, malformed input and failed UTF-8 conversion passed");
 }
 
+static void check_last_write(const wchar_t *name, DWORD share, const char *text)
+{
+	HANDLE dir = CreateFileW(L"build",GENERIC_READ,share,NULL,OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,NULL);
+	assert(dir != INVALID_HANDLE_VALUE);
+	DWORD buffer[2048], bytes;
+	FileVersion version, saved;
+	assert(!file_version(name,&version));
+	for (int i = 0; ; ++i) {
+		OVERLAPPED read = {0};
+		assert(ReadDirectoryChangesW(dir,buffer,sizeof(buffer),TRUE,FILE_NOTIFY_CHANGE_LAST_WRITE,NULL,&read,NULL));
+		if (!i) assert(!write_version(name,text,4,&version,&saved));
+		assert(WaitForSingleObject(dir,1000) == WAIT_OBJECT_0);
+		assert(GetOverlappedResult(dir,&read,&bytes,FALSE) && bytes);
+		if (notification_contains(buffer,wcsrchr(name,L'\\')+1)) break;
+		assert(i < 16);
+	}
+	assert(!file_version(name,&version) && same_version(&version,&saved));
+	expect_bytes(name,text,4);
+	CloseHandle(dir);
+}
+
 static void file_io(void)
 {
 	wchar_t name[MAX_PATH];
 	assert(GetTempFileNameW(L"build", L"edt", 0, name));
+	check_last_write(name,FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,"test");
+	check_last_write(name,FILE_SHARE_READ,"same");
 	HANDLE watch = CreateFileW(L"build", GENERIC_READ, FILE_SHARE_READ,
 		NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
 	assert(watch != INVALID_HANDLE_VALUE);
@@ -580,6 +604,21 @@ static void indentation_jumps(void)
 	move_caret(&doc,line_end(&doc,3),FALSE);
 	press_ctrl('7',FALSE);
 	assert(doc.cursor == line_end(&doc,2));
+	const wchar_t blank[] = L"\nouter\n\t{\n\n\n\t\twork();\r\n\n \t\n\t\tnext();\n\n\t}";
+	command(cmd_all);
+	edit(blank,_countof(blank)-1,0);
+	for (int row = 3; row < 10; ++row) {
+		if (!blank_line(&doc,row)) continue;
+		goal = -1;
+		move_caret(&doc,doc.lines[row],FALSE);
+		press_ctrl('7',FALSE);
+		assert(doc.cursor == doc.lines[2] && doc.anchor == doc.cursor);
+		press_ctrl('7',FALSE);
+		assert(doc.cursor == doc.lines[1]);
+	}
+	move_caret(&doc,0,FALSE);
+	press_ctrl('7',FALSE);
+	assert(!doc.cursor);
 	tab_width = width;
 	puts("Exact indentation jumps, whitespace, mixed tabs and multiple cursors passed");
 }
@@ -2077,6 +2116,31 @@ static void tab_tests(void)
 	command(cmd_undo);
 	assert(!doc.length && !tab_dirty(0));
 	command(cmd_close);
+	const wchar_t *a = L"reopen-a.txt", *b = L"reopen-b.txt";
+	write_fixture(a,"a",1);
+	write_fixture(b,"b",1);
+	change_document(open_existing,a);
+	change_document(open_existing,b);
+	int before = closed_count;
+	close_tab(0);
+	press_ctrl('W',FALSE);
+	assert(!*path && closed_count == before+2);
+	command(cmd_close); // Closing an untitled buffer leaves the stack alone.
+	press_ctrl('T',TRUE);
+	assert(tab_count == 1 && !wcscmp(tab_label(active_tab),b));
+	press_ctrl('T',TRUE);
+	assert(tab_count == 2 && !wcscmp(tab_label(active_tab),a) && closed_count == before);
+	press_ctrl('W',FALSE);
+	press_ctrl('W',FALSE);
+	change_document(open_existing,a);
+	assert(closed_count == before+1);
+	press_ctrl('W',FALSE);
+	assert(DeleteFileW(a));
+	press_palette(TRUE);
+	type_query(L"reopen closed file\r");
+	assert(!palette && !wcscmp(tab_label(active_tab),b) && closed_count == before);
+	command(cmd_close);
+	assert(DeleteFileW(b));
 	puts("Tab state, click selection, keyboard close and canceled exit passed");
 }
 
@@ -4066,6 +4130,10 @@ static void rendering(void)
 				assert(line[x*4] == ((BYTE*)gpu.atlas.pixels)[(y*gpu.cw+x)*4]);
 		}
 	}
+	BYTE *stripe = (BYTE*)map.pData+3*map.RowPitch+4;
+	BYTE *fill = (BYTE*)map.pData+7*map.RowPitch+4;
+	assert(stripe[0] == 232 && stripe[1] == 216 && stripe[2] == 118);
+	assert(fill[0] == 133 && fill[1] == 88 && fill[2] == 31);
 	BYTE *ribbon = (BYTE*)map.pData+(tab_height()+pad+gpu.ch/2)*map.RowPitch+10*4;
 	assert(ribbon[2] == 255 && ribbon[1] == 191 && ribbon[0] == 73);
 	press_ctrl('X',TRUE);
@@ -4217,8 +4285,19 @@ static void rendering(void)
 	int saved_top = top;
 	press_ctrl('G', FALSE);
 	assert(palette == line_palette && !query.length);
-	type_query(L"42");
-	paint(400, 200);
+	Layout empty = palette_layout();
+	assert(!empty.context);
+	type_query(L"4");
+	Layout shown = palette_layout();
+	assert(shown.context%2 == 1 && shown.y == empty.y && shown.h > empty.h);
+	assert(requested_line() == 4 && paint(400,200));
+	type_query(L"2");
+	assert(requested_line() == 42 && paint(400,200));
+	assert(doc.cursor == doc.length && doc.anchor == doc.lines[95] && top == saved_top);
+	type_query(L"0");
+	assert(!palette_layout().context && paint(400,200));
+	type_query(L"\b");
+	assert(palette_layout().context == shown.context && paint(400,200));
 	SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
 	assert(!palette && doc.cursor == doc.length && doc.anchor == doc.lines[95] && top == saved_top);
 	press_ctrl('G', FALSE);
@@ -4232,7 +4311,7 @@ static void rendering(void)
 	assert(palette == line_palette);
 	type_query(L"100\r");
 	assert(!palette && doc.cursor == doc.length);
-	puts("Go to Line passed");
+	puts("Go to Line live preview, cancellation and navigation passed");
 	command(cmd_undo);
 	assert(text_origin() == origin);
 	press_ctrl(VK_HOME, FALSE);

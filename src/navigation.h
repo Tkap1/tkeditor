@@ -10,6 +10,49 @@ typedef struct {
 static Visit *visits;
 static int visit_count, visit_capacity, visit_index = -1;
 
+// Keep only paths. Opening a file by any route removes it from the stack.
+static wchar_t **closed_files;
+static int closed_count, closed_capacity;
+
+static void remember_closed(const wchar_t *name)
+{
+	if (!*name) return;
+	if (closed_count == closed_capacity) {
+		int capacity = max(16,closed_capacity*2);
+		wchar_t **next = realloc(closed_files,capacity*sizeof(*next));
+		if (!next) { report(ERROR_OUTOFMEMORY); return; }
+		closed_files = next;
+		closed_capacity = capacity;
+	}
+	wchar_t *copy = _wcsdup(name);
+	if (!copy) { report(ERROR_OUTOFMEMORY); return; }
+	closed_files[closed_count++] = copy;
+}
+
+static void forget_closed(const wchar_t *name)
+{
+	for (int i = closed_count-1; i >= 0; --i) {
+		if (_wcsicmp(closed_files[i],name)) continue;
+		free(closed_files[i]);
+		--closed_count;
+		memmove(closed_files+i,closed_files+i+1,(closed_count-i)*sizeof(*closed_files));
+		break;
+	}
+}
+
+static void reopen_closed(void)
+{
+	while (closed_count) {
+		const wchar_t *name = closed_files[closed_count-1];
+		DWORD attr = GetFileAttributesW(name);
+		if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+			change_document(open_existing,name);
+			return;
+		}
+		free(closed_files[--closed_count]);
+	}
+}
+
 static void free_navigation(void)
 {
 	while (visit_files) {

@@ -23,6 +23,7 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Save | Ctrl+S | Write the active file, choosing a name if needed. |
 | Save As | — | Save the active document under a different name or path. |
 | Close File | Ctrl+W | Close the active tab. |
+| Reopen Closed File | Ctrl+Shift+T | Reopen the most recently closed file. Press again for earlier files. |
 | Open Global Settings | — | Open the `.tkeditor` beside the executable. |
 | Open Local Settings | — | Open the launch directory's `.tkeditor`. |
 | Exit | Alt+F4 | Close the editor and prompt for unsaved changes. |
@@ -337,7 +338,9 @@ Each launch directory has a separate bookmark file under `%LOCALAPPDATA%\tkedito
 
 ### Tabs
 
-Opening a file adds a tab or activates the existing tab for that full path. The first file replaces the untouched startup buffer. Each tab keeps its edits, undo history, selections, cursors, snippet stops and scroll position. Global Search, Find and Replace, and All Files symbol searches include unsaved edits in indexed files across tabs.
+Opening a file adds a tab or activates the existing tab for that full path. The active tab has a blue background and a cyan stripe along the top. Missing files keep a red background. The first file replaces the untouched startup buffer. Each tab keeps its edits, undo history, selections, cursors, snippet stops and scroll position. Global Search, Find and Replace, and All Files symbol searches include unsaved edits in indexed files across tabs.
+
+Ctrl+Shift+T (`reopen_closed_file`) reopens files from disk in reverse order of closing during this session. Closing a.txt and then b.txt reopens b.txt first. Opening a file manually removes it from this history. Untitled buffers and missing files are skipped. Discarded edits stay discarded.
 
 Scroll the mouse wheel over the tab strip to cycle through tabs. Navigation wraps at both ends.
 
@@ -358,7 +361,7 @@ A red tab means the file is missing from disk. Its contents stay in memory, and 
 | `.h` | `.c` | `.cpp` |
 | `.hpp` | `.cpp` | `.c` |
 
-Go to Line accepts the line numbers shown in the gutter. Invalid numbers keep the input open for correction. Escape cancels without changing the caret, selection or scroll position.
+Go to Line (Ctrl+G) previews the requested line and surrounding text as you type, including unsaved edits. The preview centers and highlights the destination. Enter jumps to the start of that line. Invalid numbers hide the preview and keep the input open for correction. Escape cancels without changing the caret, selection or scroll position.
 
 ### Open File
 
@@ -558,7 +561,7 @@ When any selection spans a line break, Tab adds one leading tab to each line tou
 
 Shift+Tab (`unindent`) removes one leading tab per selected line or cursor line. Lines starting with spaces stay unchanged. For both indentation commands, a selection ending at the start of a line excludes that line. Shared lines change only once. One undo restores all affected lines, cursors and selections.
 
-Ctrl+7 (`scope_up`) uses the full indentation of the current line, even when the caret is in leading whitespace. It skips blank lines and lines at the same or deeper indentation. Each press moves to the nearest less-indented line above, preserving the preferred column. If none exists, the caret stays put.
+Ctrl+7 (`scope_up`) uses the full indentation of the current line, even when the caret is in leading whitespace. On an empty or whitespace-only line, it uses the deeper indentation of the nearest nonblank lines above and below. This lets you jump to the opening brace from a blank line just inside a block. Each press moves to the nearest less-indented nonblank line above, preserving the preferred column. If none exists, the caret stays put.
 
 Ctrl+8 (`same_indent_up`) and Ctrl+9 (`same_indent_down`) use the line's indentation when the caret is in the text. Inside leading whitespace, only the indentation before the caret counts. Place the caret at column zero to jump between unindented lines.
 
@@ -599,7 +602,7 @@ With unsaved edits, the editor keeps your buffer and checks again when you save.
 - UTF-8 with or without a byte order mark. New documents use CRLF without a mark. Existing LF and CRLF endings are preserved, including mixed endings. Enter and paste follow the first newline in the file.
 - When text without a byte order mark fails UTF-8 validation, the editor tries Windows-1252. It preserves that encoding on save and asks before switching to UTF-8 if an edit contains characters Windows-1252 cannot represent. Global Search and Go to Symbol use the same decoding rules.
 - Malformed UTF-8 with a UTF-8 byte order mark, embedded NULs and standalone carriage returns are rejected. The document limit is 67,108,864 UTF-16 code units. Paths use Win32 MAX_PATH buffers and must leave room for a temporary suffix.
-- Saving writes and flushes a sibling temporary file and renames it over the destination. This requires directory write access. Replacement can change file metadata and break hard links.
+- Saving writes and flushes a sibling temporary file and renames it over the destination. After the rename, tkeditor updates the last-write time so tools watching only `FILE_NOTIFY_CHANGE_LAST_WRITE`, such as shader hot reloaders, receive the final filename. This requires directory write access. Replacement can change file metadata and break hard links.
 - Background searches can finish reading the old file while a save replaces it. If Windows blocks replacement, tkeditor retries after 5, 10, 20, 40 and 80 ms, checking for external changes before each attempt. If the lock persists, your edits stay unsaved. Close the program holding the file and retry, or use Save As to save a copy.
 - Directory watchers can block renames even when the file itself is free. On a sharing violation, tkeditor tries an exclusive write using Transactional NTFS (TxF). It checks the file version again and commits only after writing, trimming any old trailing bytes and flushing successfully. A failed write rolls back. This fallback requires transaction support and excludes hard-linked files and reparse points. If saving still fails, use Save As in another directory.
 - Text uses one fixed-width cell per Unicode code point with a configurable width for tabs. The editor keeps CRLF and surrogate pairs together. Complex shaping, grapheme clusters, bidirectional layout and word wrap are outside this version. Some characters may be clipped or unavailable in the font.

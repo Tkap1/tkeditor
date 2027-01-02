@@ -596,14 +596,14 @@ static void paint_tabs(int width)
 	draw_quad(0,0,width,height,RGB(14,17,22),0);
 	for (int i = first_tab, x = 0; i < tab_count && x+size <= width; ++i, x += size) {
 		BOOL active = i == active_tab;
-		UINT ink = active ? RGB(235,239,245) : RGB(151,161,178);
-		UINT background = active ? RGB(19,22,28) : RGB(32,36,44);
+		UINT ink = active ? RGB(255,255,255) : RGB(151,161,178);
+		UINT background = active ? RGB(31,88,133) : RGB(32,36,44);
 		if (tab_document(i)->missing) {
-			background = active ? RGB(103,39,47) : RGB(75,34,41);
+			background = active ? RGB(145,48,59) : RGB(75,34,41);
 			ink = active ? RGB(255,221,221) : RGB(255,155,155);
 		}
 		draw_quad(x,0,size-1,height,background,0);
-		if (active) draw_quad(x,0,size-1,2,RGB(64,175,245),0);
+		if (active) draw_quad(x,0,size-1,4,RGB(118,216,232),0);
 		const wchar_t *name = tab_label(i);
 		int cells = (size-4*pad)/gpu.cw;
 		if (cells >= 8 && (int)wcslen(name) > cells) {
@@ -1081,6 +1081,7 @@ static BOOL save_document(BOOL as)
 	if (!same) {
 		end_replace();
 		restore_bookmarks(NULL,name);
+		forget_closed(name);
 		bookmarks_changed = TRUE;
 	}
 	refresh_bookmarks(&doc);
@@ -1187,6 +1188,7 @@ static void close_tab(int index)
 		entry->next = closed_marks;
 		closed_marks = entry;
 	}
+	remember_closed(tab_path(index));
 	if (tab_count == 1) {
 		single_cursor();
 		end_snippet();
@@ -1241,7 +1243,10 @@ static void change_document(enum DocumentMode mode, const wchar_t *file)
 	Tab *space = realloc(tabs,(tab_count+1)*sizeof(Tab));
 	if (!space) { release_tab(&next); report(ERROR_OUTOFMEMORY); return; }
 	tabs = space;
-	if (*name) restore_bookmarks(&next.buffer,name);
+	if (*name) {
+		forget_closed(name);
+		restore_bookmarks(&next.buffer,name);
+	}
 	tabs[tab_count++] = next;
 	activate_tab(tab_count-1);
 	if (reuse) close_tab(0);
@@ -1785,6 +1790,7 @@ static void command(int id)
 	case cmd_exit: SendMessageW(window, WM_CLOSE, 0, 0); break;
 	case cmd_new: change_document(new_buffer, NULL); break;
 	case cmd_close: close_tab(active_tab); break;
+	case cmd_reopen: reopen_closed(); break;
 	case cmd_save: case cmd_as: save_document(id == cmd_as); break;
 	case cmd_line_cursors: line_cursors(); break;
 	case cmd_cursor_above: case cmd_cursor_below:
@@ -1825,6 +1831,25 @@ static void command(int id)
 	}
 }
 
+static int scope_indent(const Document *d, int row)
+{
+	int first = first_nonblank(d,row);
+	if (first >= 0) return column_in_row(d,row,first);
+
+	// A blank gap belongs to the deeper of its two neighbors.
+	int level = 0;
+	for (int step = -1; step <= 1; step += 2) {
+		for (int i = row+step; i >= 0 && i < d->count; i += step) {
+			first = first_nonblank(d,i);
+			if (first < 0) continue;
+			int indent = column_in_row(d,i,first);
+			level = max(level,indent);
+			break;
+		}
+	}
+	return level;
+}
+
 static BOOL navigate(Document *d, Caret *caret, int key, BOOL ctrl, BOOL shift)
 {
 	int p = caret->pos, row = row_of(d,p);
@@ -1857,8 +1882,8 @@ static BOOL navigate(Document *d, Caret *caret, int key, BOOL ctrl, BOOL shift)
 		int target = row+delta;
 		if (key == scope_up || key == same_indent_up || key == same_indent_down) {
 			assert(d == &doc);
-			int limit = key == scope_up ? line_end(d,row) : p;
-			int level = column_in_row(d,row,d->lines[row]+indentation_at(row,limit));
+			int level = key == scope_up ? scope_indent(d,row) :
+				column_in_row(d,row,d->lines[row]+indentation_at(row,p));
 			if (key == scope_up && !level) return TRUE;
 			for (; target >= 0 && target < d->count; target += delta) {
 				int first = first_nonblank(d,target);
