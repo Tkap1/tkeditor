@@ -42,6 +42,51 @@ static void line_cursors(void)
 	reveal();
 }
 
+static int find_occurrence(int a, int n, int start, int end)
+{
+	assert(n > 0 && start >= 0 && end <= doc.length);
+	while (start <= end-n) {
+		const wchar_t *found = doc.text+start;
+		if (*found != doc.text[a]) {
+			if (start == end-n) break;
+			found = wmemchr(found+1,doc.text[a],end-n-start);
+		}
+		if (!found) break;
+		int pos = (int)(found-doc.text);
+		start = pos+1;
+		if (found[n-1] != doc.text[a+n-1] || wmemcmp(found,doc.text+a,n)) continue;
+		if (*found == '\n' && pos && found[-1] == '\r') continue;
+		return pos;
+	}
+	return -1;
+}
+
+// Visible cells arrive in document order. Include partial matches at viewport edges.
+typedef struct {
+	int start, length, next, end, caret;
+} SelectionMatches;
+
+static BOOL matching_cell(SelectionMatches *m, int p)
+{
+	while (m->caret < caret_count) {
+		Caret c = carets[m->caret];
+		if (p < min(c.pos,c.anchor)) break;
+		if (p < max(c.pos,c.anchor)) return FALSE;
+		++m->caret;
+	}
+	if (p < m->end) return TRUE;
+	int n = m->length;
+	int start = max(m->next,p-n+1);
+	// Prefer a match starting here so repeated text covers the next n cells.
+	int hit = find_occurrence(m->start,n,p,min(doc.length,p+n));
+	if (hit < 0 && start < p)
+		hit = find_occurrence(m->start,n,start,min(doc.length,p+n-1));
+	m->next = (hit < 0 ? p : hit)+1;
+	if (hit < 0) return FALSE;
+	m->end = hit+n;
+	return TRUE;
+}
+
 // Search only the gaps between selections, starting after the active one.
 // The gap index is also the insertion point in the ordered caret array.
 static int next_occurrence(int a, int b, int *insertion)
@@ -54,13 +99,8 @@ static int next_occurrence(int a, int b, int *insertion)
 		if (gap > count) gap = 0;
 		int start = gap ? max(list[gap-1].anchor,list[gap-1].pos) : 0;
 		int end = gap < count ? min(list[gap].anchor,list[gap].pos) : doc.length;
-		while (start <= end-n) {
-			const wchar_t *found = wmemchr(doc.text+start,doc.text[a],end-n-start+1);
-			if (!found) break;
-			int pos = (int)(found-doc.text);
-			start = pos+1;
-			if (wmemcmp(found,doc.text+a,n)) continue;
-			if (*found == '\n' && pos && found[-1] == '\r') continue;
+		int pos = find_occurrence(a,n,start,end);
+		if (pos >= 0) {
 			*insertion = gap;
 			return pos;
 		}

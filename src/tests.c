@@ -937,6 +937,38 @@ static void replace_tests(void)
 static void occurrence_cursors(void)
 {
 	command(cmd_all);
+	const wchar_t source[] = L"foo\nfoobar Foo\nbar\nfoo";
+	edit(source,_countof(source)-1,0);
+	doc.anchor = doc.length;
+	doc.cursor = doc.lines[3];
+	assert(paint(400,200) && !gpu.used);
+	SelectionMatches m = {.start = doc.cursor, .length = 3};
+	for (int row = 0; row < 4; ++row) {
+		paint_line(&doc,row,0,0,0,20,doc.cursor,doc.anchor,no_braces,&m);
+		int highlights = 0;
+		for (int i = 0; i < (int)gpu.used; ++i) {
+			UINT color = gpu.batch[i].color & 0xffffff;
+			if (color != selection_color && color != occurrence_color) continue;
+			assert(color == (row == 3 ? selection_color : occurrence_color));
+			assert(i == 2*highlights);
+			++highlights;
+		}
+		assert(highlights == (row == 2 ? 0 : 3));
+		flush_batch();
+	}
+	m = (SelectionMatches){.start = doc.cursor, .length = 3};
+	assert(matching_cell(&m,doc.lines[1]+1) && matching_cell(&m,doc.lines[1]+2));
+	assert(!matching_cell(&m,doc.lines[1]+3));
+	command(cmd_all);
+	const wchar_t repeated[] = L"aba\r\nx\n ababa\r\nx";
+	edit(repeated,_countof(repeated)-1,0);
+	m = (SelectionMatches){.start = 0, .length = 3};
+	int offset = doc.lines[2]+1;
+	for (int i = 0; i < 5; ++i) assert(matching_cell(&m,offset+i));
+	assert(!matching_cell(&m,offset+5));
+	m = (SelectionMatches){.start = 0, .length = 6};
+	assert(matching_cell(&m,doc.lines[3])); // The match starts above the viewport.
+	command(cmd_all);
 	const wchar_t sample[] = L"one one ONE\r\none";
 	edit(sample,_countof(sample)-1,0);
 	doc.anchor = doc.cursor = 1;
@@ -944,6 +976,8 @@ static void occurrence_cursors(void)
 	assert(!caret_count && doc.anchor == 0 && doc.cursor == 3);
 	press_ctrl('D',FALSE);
 	assert(caret_count == 2 && carets[0].anchor == 0 && doc.anchor == 4 && doc.cursor == 7);
+	m = (SelectionMatches){.start = doc.anchor, .length = 3};
+	assert(!matching_cell(&m,0) && !matching_cell(&m,4) && matching_cell(&m,doc.lines[1]));
 	press_ctrl('K',FALSE);
 	assert(caret_count == 2 && carets[0].anchor == 0 && doc.cursor == doc.length);
 	type_query(L"hi");
@@ -3072,11 +3106,11 @@ static void comment_extensions(void)
 	write_rules(0,L"");
 	assert(extend_comments && paint(400,200) && !gpu.used);
 	// Five characters, one visual space, then dashes in cells 6 through 11.
-	paint_line(&sample,0,0,0,0,11,0,0,no_braces);
+	paint_line(&sample,0,0,0,0,11,0,0,no_braces,NULL);
 	assert(gpu.used == 4+6 && gpu.batch[4].color == (foreground_color | 0xff000000u));
 	assert(gpu.keys[1+'-'%1023] == '-'+1);
 	flush_batch();
-	paint_line(&sample,0,0,0,12,11,0,0,no_braces);
+	paint_line(&sample,0,0,0,12,11,0,0,no_braces,NULL);
 	assert(gpu.used == 12 && !wcscmp(sample.text,source) && sample.revision == sample.saved);
 	flush_batch();
 	destroy_document(&sample);
@@ -3108,7 +3142,7 @@ static void brace_pair_tests(void)
 	BracePair pair = caret_braces();
 	assert(paint(400,200) && !gpu.used);
 	for (int row = 1; row <= 5; row += 4) {
-		paint_line(&doc,row,0,0,1,20,0,0,pair);
+		paint_line(&doc,row,0,0,1,20,0,0,pair,NULL);
 		assert(gpu.used == 2 && gpu.batch[1].color == (RGB(255,215,120) | 0xff000000u));
 		flush_batch();
 	}
@@ -3367,6 +3401,7 @@ static void editor_color_tests(void)
 {
 	write_rules(0,L"background_color: 0xffffff;\nforeground_color: 0x000000;");
 	assert(ui.mask == light_background_mask && ui.text == 0);
+	assert(occurrence_color == RGB(198,198,198) && occurrence_color != selection_color);
 	assert(ui.panel == RGB(237,237,237) && ui.input == RGB(221,221,221));
 	assert(GetRValue(ui.muted) < 100 && GetRValue(ui.thumb) < 140);
 	assert(GetBValue(ui.selection) > GetRValue(ui.selection) && GetRValue(ui.selection) > 160);
@@ -3378,6 +3413,8 @@ static void editor_color_tests(void)
 	write_rules(0,L"foreground_color: 0x010203;\nbackground_color: 0x040506;\ncursor_color: 0x070809;\n"
 		L"\"foo\": null;\nstring: null;\ncomment: null;");
 	assert(foreground_color == RGB(1,2,3) && background_color == RGB(4,5,6) && cursor_color == RGB(7,8,9));
+	assert(brightness(occurrence_color) > brightness(background_color)+40000);
+	assert(occurrence_color != selection_color);
 	write_rules(1,L"foreground_color: 0x000000;\nbackground_color: null;");
 	assert(!foreground_color && background_color == default_background && cursor_color == RGB(7,8,9));
 	write_rules(1,L"foreground_color: 0xffffff;\ncursor_color: 0x123;");
@@ -4136,7 +4173,7 @@ static void rendering(void)
 		background_color = light ? 0xffffff : 0;
 		foreground_color = light ? 0 : 0xffffff;
 		draw_quad(x,sample_y,gpu.cw,gpu.ch,background_color,0);
-		paint_line(&glyph,0,x,sample_y,0,1,0,0,no_braces);
+		paint_line(&glyph,0,x,sample_y,0,1,0,0,no_braces,NULL);
 	}
 	background_color = old_bg;
 	foreground_color = old_fg;

@@ -549,6 +549,10 @@ For example, if line 2 reads `if(hello) {` and line 12 reads `}`, the editor dis
 
 Labels appear on lines containing only `}`, `};` or `},` and whitespace. Matching skips strings and comments. Labels stay out of the document and clipboard and are disabled in `.txt` and `.md` files.
 
+### Selection highlights
+
+Selecting text highlights other exact, case-sensitive matches in the current document, including matches inside longer words. Selecting `foo` highlights the first three letters of `foobar`. The highlight uses the configured foreground and background colors and adjusts for low contrast. With multiple cursors, the active selection supplies the search text. Highlighting leaves the selections and Find history unchanged.
+
 ### Multiple cursors
 
 With one cursor and no selection, Ctrl+D first selects the word at the caret. For example, with occurrences 1 and 2 selected, Ctrl+K leaves 1 and 3 selected. Ctrl+D and Ctrl+K match literal text with the same capitalization, wrap at the end of the document and skip existing selections. If no unused match remains, the selection stays unchanged.

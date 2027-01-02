@@ -534,7 +534,7 @@ static void paint_preview(Layout p, int x, Document *d, SearchHit hit)
 			label(x,line_y,number,gutter,row == hit.row ? accent : muted,NULL);
 		}
 		int origin = x+gutter*cw;
-		paint_line(d,row,origin,line_y,scroll,width-1,pos,pos+hit.length,no_braces);
+		paint_line(d,row,origin,line_y,scroll,width-1,pos,pos+hit.length,no_braces,NULL);
 		if (row == hit.row && !hit.length)
 			draw_quad(origin+(column-scroll)*cw,line_y,2,ch,accent,0);
 	}

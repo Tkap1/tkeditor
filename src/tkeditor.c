@@ -115,6 +115,7 @@ static void update_scroll_limits(void)
 }
 
 static UINT selection_color = RGB(45,76,114);
+static UINT occurrence_color = RGB(64,67,73);
 
 // Keep line and selection highlights relative to the document background.
 static UINT tint_background(UINT tint, int percent)
@@ -125,10 +126,29 @@ static UINT tint_background(UINT tint, int percent)
 		(GetBValue(background_color)*base + GetBValue(tint)*percent)/100);
 }
 
-static UINT glyph_mask(UINT color)
+static int brightness(UINT color)
 {
 	return 299*GetRValue(color) + 587*GetGValue(color) +
-		114*GetBValue(color) >= 128000 ? light_background_mask : 0;
+		114*GetBValue(color);
+}
+
+static UINT glyph_mask(UINT color)
+{
+	return brightness(color) >= 128000 ? light_background_mask : 0;
+}
+
+static void refresh_selection_colors(void)
+{
+	int bg = brightness(background_color), fg = brightness(foreground_color);
+	UINT tint = foreground_color;
+	if (abs(fg-bg) < 120000) tint = fg+bg < 255000 ? 0xffffff : 0;
+	occurrence_color = tint_background(tint,22);
+	selection_color = tint_background(RGB(71,130,200),50);
+	if (abs(brightness(selection_color)-bg) < 30000 ||
+		(abs((int)GetRValue(selection_color)-GetRValue(occurrence_color)) < 30 &&
+		 abs((int)GetGValue(selection_color)-GetGValue(occurrence_color)) < 30 &&
+		 abs((int)GetBValue(selection_color)-GetBValue(occurrence_color)) < 30))
+		selection_color = tint_background(tint,42);
 }
 
 static void refresh_dialog_colors(void);
@@ -179,7 +199,7 @@ static void check_settings(void)
 	BOOL numbers = enabled_setting(settings[0].show_line_numbers,settings[1].show_line_numbers);
 	show_function_header = enabled_setting(settings[0].show_function_header,settings[1].show_function_header);
 	closing_brace_min_lines = (int)number_setting(settings[0].closing_brace_min_lines,settings[1].closing_brace_min_lines,0);
-	selection_color = tint_background(RGB(71,130,200),50);
+	refresh_selection_colors();
 	refresh_dialog_colors();
 	double offset = number_setting(settings[0].scroll_offset,settings[1].scroll_offset,0);
 	cursor_smoothness = number_setting(settings[0].cursor_smoothness,settings[1].cursor_smoothness,0);
@@ -309,7 +329,8 @@ static int word_class(const Document *d, int pos);
 typedef struct { int at, match; } BracePair;
 static const BracePair no_braces = {-1,-1};
 
-static int paint_line(Document *d, int row, int origin, int y, int scroll, int columns, int a, int b, BracePair pair)
+static int paint_line(Document *d, int row, int origin, int y, int scroll, int columns, int a, int b,
+	BracePair pair, SelectionMatches *occurrences)
 {
 	int cw = gpu.cw, ch = gpu.ch;
 	int end = line_end(d,row), col = 0;
@@ -331,17 +352,24 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 		int next = next_column(col, c);
 		if (next > scroll) {
 			int x = origin + (max(col,scroll)-scroll)*cw;
-			if (p >= a && p < b)
-				draw_quad(x, y, (min(next,scroll+columns+1)-max(col,scroll))*cw, ch, selection_color, 0);
+			BOOL selected_cell = p >= a && p < b;
+			BOOL match = !selected_cell && occurrences && matching_cell(occurrences,p);
+			if (selected_cell || match)
+				draw_quad(x,y,(min(next,scroll+columns+1)-max(col,scroll))*cw,ch,
+					selected_cell ? selection_color : occurrence_color,0);
 			if (c != ' ' && c != '\t') {
 				if (first < 0) {
 					first = p;
 					colors = highlight_line(d,row,first-begin,columns+1,&extension);
 				}
-				UINT key = c | mask;
+				UINT cell_mask = match ? glyph_mask(occurrence_color) : mask;
+				UINT key = c | cell_mask;
 				if (IS_HIGH_SURROGATE(c)) key |= (UINT)d->text[p+1] << 16;
 				UINT ink = colors ? colors[p-first] : foreground_color;
-				if (p == pair.at || p == pair.match) {
+				if (match) {
+					if (abs(brightness(ink)-brightness(occurrence_color)) < 60000)
+						ink = cell_mask ? 0 : 0xffffff;
+				} else if (p == pair.at || p == pair.match) {
 					ink = mask ? RGB(119,59,0) : RGB(255,215,120);
 					draw_quad(x,y,cw,ch,tint_background(ink,24),0);
 				}
@@ -359,8 +387,11 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 				draw_quad(origin+x*cw,y,cw,ch,extension,'-' | mask);
 		}
 	}
-	if (p == end && col >= scroll && end >= a && end < b)
-		draw_quad(origin+(col-scroll)*cw, y, cw, ch, selection_color, 0);
+	if (p == end && col >= scroll && end < d->length) {
+		BOOL selected_cell = end >= a && end < b;
+		if (selected_cell || (occurrences && matching_cell(occurrences,end)))
+			draw_quad(origin+(col-scroll)*cw,y,cw,ch,selected_cell ? selection_color : occurrence_color,0);
+	}
 	return p;
 }
 
@@ -846,6 +877,7 @@ static BOOL paint(int width, int height)
 	int caret_row = row_of(&doc, doc.cursor), stop = 0, caret = 0;
 	BracePair pair = palette ? no_braces : caret_braces();
 	const Settings *errors = settings_errors();
+	SelectionMatches occurrences = {.start = a, .length = b-a};
 	if (caret_count) a = b = 0;
 	int first = (int)floor(view);
 	int mark = bookmark_index(doc.bookmarks,first);
@@ -879,7 +911,7 @@ static BOOL paint(int width, int height)
 		}
 		int begin = doc.lines[row];
 		if (caret_count) caret = paint_carets(caret,row,end,origin,y,columns);
-		int p = paint_line(&doc,row,origin,y,left,columns,a,b,pair);
+		int p = paint_line(&doc,row,origin,y,left,columns,a,b,pair,occurrences.length ? &occurrences : NULL);
 		if ((conflict || message) && p == end) {
 			wchar_t note[48];
 			if (conflict) {
