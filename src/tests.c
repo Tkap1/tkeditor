@@ -687,7 +687,7 @@ static void find_tests(void)
 	load_find_options();
 	assert(!finder.options && !finder.count);
 	command(cmd_all);
-	const wchar_t sample[] = L"FOO foobar foo\r\nFoo foo\nfoo. \U0001F600foo";
+	const wchar_t sample[] = L"FOO foobar foo\r\nFoo foo\nfoo. \U0001F600foo\n";
 	edit(sample,_countof(sample)-1,0);
 	int cursor = doc.cursor, scroll = top;
 	record_position();
@@ -715,7 +715,7 @@ static void find_tests(void)
 	press_key(VK_F3,FALSE,TRUE);
 	assert(doc.anchor == 0 && finder.current == 1);
 	press_key(VK_F3,FALSE,TRUE);
-	assert(doc.cursor == doc.length && doc.anchor == doc.length-3);
+	assert(doc.cursor == line_end(&doc,2) && doc.anchor == doc.cursor-3);
 	assert(finder.current == 7 && finder.total == 7);
 	press_key(VK_F3,FALSE,FALSE);
 	assert(!doc.anchor && doc.cursor == 3 && finder.current == 1);
@@ -754,16 +754,16 @@ static void find_tests(void)
 	type_query(L"(?=foo)");
 	assert(finder.matches == 5 && doc.anchor == doc.lines[2]);
 	type_query(L"\r");
-	assert(!palette && doc.cursor == 4 && doc.anchor == 4);
+	assert(!palette && doc.cursor == doc.lines[2] && doc.anchor == doc.cursor && finder.current == 4);
 	press_key(VK_F3,FALSE,FALSE);
-	assert(doc.cursor == 11 && doc.anchor == 11);
-	assert(finder.current == 2 && finder.total == 5);
+	assert(doc.cursor == line_end(&doc,2)-3 && doc.anchor == doc.cursor);
+	assert(finder.current == 5 && finder.total == 5);
 	press_ctrl('F',FALSE);
 	press_key(VK_F4,FALSE,FALSE);
 	type_query(L"discard");
 	press_key(VK_ESCAPE,FALSE,FALSE);
 	press_key(VK_F3,FALSE,TRUE);
-	assert(doc.cursor == 4 && doc.anchor == 4);
+	assert(doc.cursor == doc.lines[2] && doc.anchor == doc.cursor);
 	assert(finder.options == 7 && finder.active == (find_case|find_regex));
 	free_find();
 	wcscpy_s(finder.file,MAX_PATH,temp);
@@ -828,6 +828,20 @@ static void find_tests(void)
 
 static void replace_tests(void)
 {
+	command(cmd_all);
+	const wchar_t sample[] = L"x\r\ngap\r\nx x\r\nend";
+	edit(sample,_countof(sample)-1,0);
+	for (int mode = 0; mode < 2; ++mode) {
+		for (int row = 1; row <= 3; ++row) {
+			move_caret(&doc,line_end(&doc,row),FALSE);
+			press_ctrl(mode ? 'H' : 'F',FALSE);
+			type_query(L"x\r");
+			assert(match_selected() && finder.total == 3);
+			assert(doc.anchor == (row == 3 ? 0 : doc.lines[2]));
+			assert(finder.current == (row == 3 ? 1 : 2));
+			press_key(VK_ESCAPE,FALSE,FALSE);
+		}
+	}
 	command(cmd_all);
 	edit(L"aaaaaaaaaa",10,0);
 	press_ctrl('F',FALSE);
@@ -1678,6 +1692,13 @@ static void global_search_tests(void)
 	press_key(VK_ESCAPE,FALSE,FALSE);
 	command(cmd_undo);
 	assert(!wcscmp(doc.text,b) && doc.saved == doc.revision);
+	move_caret(&doc,doc.length,FALSE);
+	press_ctrl('H',FALSE);
+	press_key(VK_F6,FALSE,FALSE);
+	type_query(L"needle\r");
+	wait_for_search();
+	assert(replacing.remaining == 3 && finder.current == 3 && wcsstr(path,nested));
+	press_key(VK_ESCAPE,FALSE,FALSE);
 	command(cmd_close);
 	free_find();
 	finish_search();

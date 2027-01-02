@@ -1791,7 +1791,7 @@ static void command(int id)
 	case cmd_find_replace: show_palette(replace_palette); break;
 	case cmd_find_next: case cmd_find_previous:
 		end_replace();
-		if (finder.pattern) find_in_document(FALSE,id == cmd_find_previous);
+		if (finder.pattern) find_in_document(id == cmd_find_previous);
 		else show_palette(find_palette);
 		break;
 	case cmd_search: show_palette(search_palette); break;

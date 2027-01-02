@@ -3,6 +3,20 @@
 enum { find_case = 1, find_word = 2, find_regex = 4 };
 typedef struct { int start, end; } FindRange;
 typedef struct {
+	int line_start, index;
+	FindRange hit;
+} FindStart;
+
+// Keep the first match as a fallback until the count reaches the caret's line.
+static void consider_start(FindStart *s, int index, int a, int b)
+{
+	if (!index || (s->hit.start < s->line_start && a >= s->line_start)) {
+		s->index = index;
+		s->hit = (FindRange){a,b};
+	}
+}
+
+typedef struct {
 	FindRange *items;
 	int count, capacity, first, shift;
 } FindRanges;
@@ -37,6 +51,7 @@ static struct {
 	UINT document;
 	unsigned long long revision;
 	FindRanges draft;
+	FindStart initial;
 	BOOL waiting, submit_pending;
 	URegularExpression *pattern, *counter;
 	const wchar_t *message;
@@ -221,6 +236,7 @@ static void continue_find_count(void)
 				finder.message = L"Too many matches for available memory";
 				break;
 			}
+			consider_start(&finder.initial,finder.matches,a,b);
 			++finder.matches;
 		}
 		if (++steps % 512) continue;
@@ -242,6 +258,7 @@ static void update_find_count(void)
 	finder.waiting = finder.submit_pending = FALSE;
 	free_ranges(&finder.draft);
 	finder.matches = 0;
+	finder.initial.line_start = doc.lines[row_of(&doc,doc.cursor)];
 	finder.message = NULL;
 	if (replace_all_files) {
 		if (!*root) finder.message = L"Launch with a file or directory to search all files";
@@ -261,15 +278,15 @@ static void update_find_count(void)
 	continue_find_count();
 }
 
-static void find_in_document(BOOL first, BOOL backward)
+static void find_in_document(BOOL backward)
 {
 	assert(finder.pattern);
 	UErrorCode status = U_ZERO_ERROR;
 	uregex_setText(finder.pattern,doc.text,doc.length,&status);
 	int lo = min(doc.anchor,doc.cursor), hi = max(doc.anchor,doc.cursor);
 	int a = -1, b = -1;
-	int current = 1, total = first ? finder.matches : finder.total;
-	if (!first && !match_selected()) {
+	int current = 1, total = finder.total;
+	if (!match_selected()) {
 		// After edits or manual movement, recover the rank and total in one pass.
 		FindRange wrap = {0};
 		int start, end;
@@ -294,14 +311,14 @@ static void find_in_document(BOOL first, BOOL backward)
 		for (int i = 0; i < current; ++i)
 			if (!next_find_match(&a,&b,&status)) { a = -1; break; }
 	} else {
-		if (!first && finder.current < total) current = finder.current+1;
+		if (finder.current < total) current = finder.current+1;
 		if (current != 1 && hi) uregex_reset(finder.pattern,hi,&status);
 		BOOL found = next_find_match(&a,&b,&status);
 		// Skip a zero-width match at the caret, but allow a nonempty
 		// match there after typing over the previous selection.
 		if (current != 1 && found && lo == hi && a == hi && b == hi)
 			found = next_find_match(&a,&b,&status);
-		if (!first && !found && U_SUCCESS(status)) {
+		if (!found && U_SUCCESS(status)) {
 			current = 1;
 			uregex_reset(finder.pattern,0,&status);
 			next_find_match(&a,&b,&status);
@@ -323,5 +340,9 @@ static void begin_find(void)
 {
 	if (finder.counter) { finder.submit_pending = TRUE; return; }
 	finder.submit_pending = FALSE;
-	if (!finder.message && submit_find()) find_in_document(TRUE,FALSE);
+	if (finder.message || !submit_find()) return;
+	if (!finder.matches) { finder.current = 0; finder.message = L"0 matches"; redraw(); return; }
+	close_palette();
+	FindStart *s = &finder.initial;
+	select_match(s->hit.start,s->hit.end,s->index+1,finder.matches);
 }

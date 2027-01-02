@@ -96,16 +96,23 @@ static void begin_replace(void)
 	if (!submit_find()) return;
 	wcscpy_s(replacing.text,MAX_PATH,replace_input.text);
 	replacing.remaining = finder.matches;
-	finder.current = 1;
+	int preceding = 0;
 	if (replace_all_files) {
 		replacing.index = scan.index;
 		replacing.files = scan.ranges;
+		if (scan.current >= 0 && scan.ranges[scan.current].count) {
+			replacing.file = scan.current;
+			replacing.item = scan.initial.index;
+			for (int i = 0; i < scan.current; ++i) preceding += scan.ranges[i].count;
+		}
 		scan.index = (FileIndex){0};
 		scan.ranges = NULL;
 	} else {
 		replacing.local = finder.draft;
+		replacing.item = finder.initial.index;
 		finder.draft = (FindRanges){0};
 	}
+	finder.current = preceding+replacing.item+1;
 	close_palette();
 	select_replacement(0);
 }

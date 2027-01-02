@@ -44,6 +44,7 @@ static struct {
 	BOOL symbols, local, replacing;
 	UINT options;
 	FindRanges *ranges;
+	FindStart initial;
 	BOOL definition;
 	BOOL hint_lookup;
 	HintList hints;
@@ -370,7 +371,9 @@ static void scan_find_matches(SearchFile *file, int i, const Document *d, URegul
 	if (scan.options & find_regex) uregex_setMatchCallback(pattern,limit_find,NULL,&status);
 	int a, b;
 	while (!scan.cancel && advance_find(pattern,&status)) {
-		if (read_find_match(d,pattern,scan.options,&a,&b,&status)) ++scan.ranges[i].count;
+		if (!read_find_match(d,pattern,scan.options,&a,&b,&status)) continue;
+		if (i == scan.current) consider_start(&scan.initial,scan.ranges[i].count,a,b);
+		++scan.ranges[i].count;
 	}
 	if (U_FAILURE(status)) file->failed = TRUE;
 	detach_text(pattern);
@@ -812,6 +815,7 @@ static void poll_search(void)
 	} else if (!scan.definition && (regex_mode != previous_search.regex || wcscmp(query.text,previous_search.pattern)))
 		forget_results(&previous_search);
 	scan.current = -1;
+	if (scan.replacing) scan.initial.line_start = finder.initial.line_start;
 	scan.width = tab_width;
 	scan.regex = !scan.replacing && !scan.hint_lookup && !scan.definition && !scan.symbols && regex_mode;
 	if (!scan.hint_lookup) wcscpy_s(scan.pattern,MAX_PATH,scan.definition ? definition.name : query.text);
