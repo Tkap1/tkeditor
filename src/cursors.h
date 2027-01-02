@@ -194,7 +194,7 @@ static void finish_line_edit(CaretHistory *saved, Caret single)
 	title();
 }
 
-// After replace_many, a is the new line end and b is the original one.
+// After replace_many, a is the new deletion point and b is the original range end.
 static int trimmed_position(const Change *changes, int count, int pos)
 {
 	int lo = 0, hi = count;
@@ -207,25 +207,40 @@ static int trimmed_position(const Change *changes, int count, int pos)
 	return lo < count ? min(pos,changes[lo].a) : pos;
 }
 
-static BOOL trim_whitespace(void)
+static BOOL trim_whitespace(BOOL unindent)
 {
 	Change *changes = NULL;
 	int count = 0, capacity = 0;
-	for (int row = 0; row < doc.count; ++row) {
-		int end = line_end(&doc,row), start = end;
-		while (start > doc.lines[row] && (doc.text[start-1] == ' ' || doc.text[start-1] == '\t')) --start;
-		if (start == end) continue;
-		if (count == capacity) {
-			capacity = min(doc.count,capacity*2+16);
-			Change *next = realloc(changes,capacity*sizeof(*changes));
-			if (!next) { free(changes); return FALSE; }
-			changes = next;
-		}
-		changes[count++] = (Change){start,end};
-	}
-	if (!count) return TRUE;
 	Caret single = {doc.anchor,doc.cursor,goal};
 	Caret *list = caret_count ? carets : &single;
+	int next_row = 0;
+	for (int i = 0; i < (unindent ? max(1,caret_count) : 1); ++i) {
+		int first = 0, last = doc.count-1;
+		if (unindent) {
+			int a = list[i].anchor, b = list[i].pos;
+			selected_rows(&doc,min(a,b),max(a,b),&first,&last);
+		}
+		for (int row = max(first,next_row); row <= last; ++row) {
+			int start = doc.lines[row], end;
+			if (unindent) {
+				if (doc.text[start] != '\t') continue;
+				end = start+1;
+			} else {
+				start = end = line_end(&doc,row);
+				while (start > doc.lines[row] && (doc.text[start-1] == ' ' || doc.text[start-1] == '\t')) --start;
+				if (start == end) continue;
+			}
+			if (count == capacity) {
+				capacity = min(doc.count,capacity*2+16);
+				Change *next = realloc(changes,capacity*sizeof(*changes));
+				if (!next) { free(changes); return FALSE; }
+				changes = next;
+			}
+			changes[count++] = (Change){start,end};
+		}
+		next_row = last+1;
+	}
+	if (!count) return TRUE;
 	CaretHistory *saved = caret_count ? save_carets(caret_count) : NULL;
 	if ((caret_count && !saved) || !replace_many(&doc,changes,count)) {
 		free(changes);

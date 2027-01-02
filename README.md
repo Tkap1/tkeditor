@@ -73,6 +73,7 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Extend Selection | Shift+movement key or Shift+click | Select from the anchor to the new caret position. Dragging also selects text. |
 | New Line | Enter | Start a line with matching indentation. |
 | Insert Tab | Tab | Insert a tab or advance to the next snippet stop. |
+| Unindent | Shift+Tab | Remove one leading tab per selected line or cursor line, or go back one snippet stop. |
 | Delete Character | Backspace / Delete | Delete before or after the caret. |
 | Delete by Word | Ctrl+Backspace / Ctrl+Delete | Delete to the previous or next word boundary. |
 | Scroll | Mouse wheel | Scroll the document vertically. |
@@ -114,7 +115,7 @@ With no argument, the editor opens an empty buffer and skips indexing. An invali
 
 When you exit, tkeditor remembers the open tabs in strip order and which tab was active before any save prompts. Each launch folder has its own session under `%LOCALAPPDATA%\tkeditor\session-*.txt`. Closing all files clears the list on exit. Launching without a path leaves saved sessions alone.
 
-Files reopen from disk. Missing files are skipped, and untitled tabs alongside other tabs reopen blank. Save changes you want to keep when prompted. The session contains no document contents, undo history or cursor positions.
+Each file reopens from disk with the primary cursor at the start of its saved line. If the file has fewer lines now, the cursor lands on the last line. Older sessions without cursor lines open at the first line. Missing files are skipped, and untitled tabs alongside other tabs reopen blank. Save changes you want to keep when prompted. Sessions omit document contents, undo history, selections and extra cursors.
 
 To open files by double-clicking in Windows Explorer, right-click a file, choose **Open with** and select **Choose another app**. Browse to the project root's `tkeditor.exe` and choose **Always** for that file type. Repeat for other extensions as needed.
 
@@ -550,6 +551,8 @@ Add Cursors to Line Ends includes blank and partially selected lines. A selectio
 Typing, pasting, deleting, navigating and Shift selection apply at every cursor. Copy joins selections with line breaks. Paste inserts the same clipboard text at every cursor. Enter uses each line's own indentation. Overlapping selections merge. After Ctrl+D or Ctrl+K, the most recently selected match is active. Clicking in the document, selecting all, inserting a snippet or jumping to a location also returns to one cursor. Each multi-cursor edit takes one undo step. Undo restores all cursors and selections from before the edit. Redo restores their positions after the edit, including any merged cursors.
 
 ### Indentation and line edits
+
+Shift+Tab (`unindent`) removes one tab from the start of each line touched by a selection or cursor. Lines starting with spaces stay unchanged. A selection ending at the start of a line excludes that line. Shared lines change only once. One undo restores all affected lines, cursors and selections.
 
 Ctrl+7 (`scope_up`) uses the full indentation of the current line, even when the caret is in leading whitespace. It skips blank lines and lines at the same or deeper indentation. Each press moves to the nearest less-indented line above, preserving the preferred column. If none exists, the caret stays put.
 

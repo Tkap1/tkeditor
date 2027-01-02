@@ -1046,6 +1046,38 @@ static void duplicate_lines(void)
 	puts("Duplicate line above and below, shared lines and multi-cursor history passed");
 }
 
+static void unindent_tests(void)
+{
+	command(cmd_all);
+	const wchar_t sample[] = L"\t\tab ab\r\n  skip\n\tab\n\tlast";
+	edit(sample,_countof(sample)-1,0);
+	doc.anchor = doc.lines[3];
+	doc.cursor = 1;
+	press_key(VK_TAB,FALSE,TRUE);
+	assert(!palette && !wcscmp(doc.text,L"\tab ab\r\n  skip\nab\n\tlast"));
+	assert(doc.anchor == doc.lines[3] && !doc.cursor);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,sample) && doc.anchor == doc.lines[3] && doc.cursor == 1);
+	doc.anchor = 2;
+	doc.cursor = 4;
+	press_ctrl('D',FALSE);
+	press_ctrl('D',FALSE);
+	press_key(VK_TAB,FALSE,TRUE);
+	assert(!wcscmp(doc.text,L"\tab ab\r\n  skip\nab\n\tlast"));
+	assert(caret_count == 3 && carets[0].pos == 3 && carets[1].pos == 6 && doc.cursor == doc.lines[2]+2);
+	command(cmd_undo);
+	assert(!wcscmp(doc.text,sample) && caret_count == 3 && carets[0].pos == 4);
+	command(cmd_redo);
+	assert(caret_count == 3 && carets[0].pos == 3);
+	single_cursor();
+	doc.anchor = doc.cursor = 0;
+	press_key(VK_TAB,FALSE,TRUE);
+	assert(!doc.cursor && !wcscmp(doc.text,L"ab ab\r\n  skip\nab\n\tlast"));
+	Edit *undo = doc.undo;
+	press_key(VK_TAB,FALSE,TRUE);
+	assert(doc.undo == undo);
+}
+
 static void line_comment_tests(void)
 {
 	CommentStyle original = doc.comments;
@@ -2320,9 +2352,13 @@ static void session_tests(void)
 	workspace_filename(session_file,root,L"session");
 	restore_session();
 	assert(tab_count == 1 && !*path);
-	assert(!save_file(&doc,L"temporary.txt"));
+	write_fixture(L"temporary.txt","a\r\nb\r\nc",7);
+	write_fixture(L"another.txt","one\ntwo\nthree",13);
 	change_document(open_existing,L"another.txt");
+	doc.anchor = doc.cursor = doc.lines[2]+1;
 	change_document(open_existing,L"temporary.txt");
+	doc.anchor = 0;
+	doc.cursor = doc.lines[2];
 	change_document(open_existing,L"sub dir\\deep\\café.txt");
 	activate_tab(1);
 	save_session(active_tab);
@@ -2330,13 +2366,17 @@ static void session_tests(void)
 	command(cmd_close);
 	restore_session();
 	assert(tab_count == 3 && active_tab == 1 && !wcscmp(tab_label(1),L"temporary.txt"));
+	assert(doc.cursor == doc.lines[2] && doc.anchor == doc.cursor);
 	assert(!wcscmp(tab_label(0),L"another.txt") && !wcscmp(tab_label(2),L"café.txt"));
 	change_document(open_existing,L"another.txt");
 	assert(tab_count == 3 && !active_tab);
+	assert(doc.cursor == doc.lines[2] && doc.anchor == doc.cursor);
 	while (tab_count > 1) command(cmd_close);
 	command(cmd_close);
 	assert(DeleteFileW(L"temporary.txt"));
+	write_fixture(L"another.txt","one\ntwo",7);
 	restore_session();
+	assert(doc.count == 2 && doc.cursor == doc.lines[1] && doc.anchor == doc.cursor);
 	assert(tab_count == 2 && !active_tab && !wcscmp(tab_label(1),L"café.txt"));
 	close_tab(0);
 	command(cmd_new);
@@ -2350,9 +2390,18 @@ static void session_tests(void)
 	save_session(active_tab);
 	restore_session();
 	assert(tab_count == 1 && !*path && !doc.length);
+	wchar_t legacy[2*MAX_PATH+8];
+	int n = swprintf_s(legacy,_countof(legacy),L"%s\n*%s\\another.txt",root,root);
+	Document old;
+	assert(init_document(&old,legacy,n));
+	assert(!save_file(&old,session_file));
+	destroy_document(&old);
+	restore_session();
+	assert(tab_count == 1 && !wcscmp(tab_label(0),L"another.txt") && !doc.cursor);
+	command(cmd_close);
 	assert(DeleteFileW(session_file));
 	session_file[0] = 0;
-	puts("Session tab order, active tab, missing files, untitled and closed tabs passed");
+	puts("Session tab order, active tab, cursor lines, shortened files, missing files, untitled and closed tabs passed");
 }
 
 static void navigation(void)
@@ -4185,6 +4234,7 @@ static void rendering(void)
 	line_move_tests();
 	selected_line_tests();
 	duplicate_lines();
+	unindent_tests();
 	line_comment_tests();
 	vertical_cursor_tests();
 	multiple_cursors();

@@ -1051,7 +1051,7 @@ static BOOL save_document(BOOL as)
 	}
 	const FileVersion *expected = error ? NULL : &current;
 	if (enabled_setting(settings[0].trim_whitespace_on_save,settings[1].trim_whitespace_on_save) &&
-		!trim_whitespace()) return report(ERROR_OUTOFMEMORY);
+		!trim_whitespace(FALSE)) return report(ERROR_OUTOFMEMORY);
 	error = save_version(&doc, name, expected, &disk_version);
 	if (doc.cp1252 && error == ERROR_NO_UNICODE_TRANSLATION) {
 		if (MessageBoxW(window,L"Some characters cannot be saved in Windows-1252. Save as UTF-8 instead?",
@@ -1249,7 +1249,7 @@ static void change_document(enum DocumentMode mode, const wchar_t *file)
 	reveal();
 }
 
-// One line per tab in strip order. An empty path represents an untitled buffer.
+// Each tab stores its active marker, zero-based row, tab separator and path.
 static void save_session(int selected_tab)
 {
 	if (!*session_file) return;
@@ -1258,8 +1258,10 @@ static void save_session(int selected_tab)
 	BOOL ok = init_document(&data,root,(int)wcslen(root));
 	if (tab_count > 1 || *path) {
 		for (int i = 0; ok && i < tab_count; ++i) {
-			wchar_t line[MAX_PATH+2];
-			int n = swprintf_s(line,_countof(line),L"\n%c%s",i == selected_tab ? '*' : '-',tab_path(i));
+			Document *d = tab_document(i);
+			wchar_t line[MAX_PATH+16];
+			int n = swprintf_s(line,_countof(line),L"\n%c%d\t%s",i == selected_tab ? '*' : '-',
+				row_of(d,d->cursor),tab_path(i));
 			ok = splice(&data,data.length,data.length,line,n);
 		}
 	}
@@ -1281,13 +1283,25 @@ static void restore_session(void)
 	for (int i = 1; !error && i < data.count; ++i) {
 		wchar_t *line = data.text+data.lines[i];
 		data.text[line_end(&data,i)] = 0;
-		if ((*line != '*' && *line != '-') || wcslen(line+1) >= MAX_PATH) {
+		if (*line != '*' && *line != '-') { error = ERROR_INVALID_DATA; break; }
+		wchar_t *name = line+1, *sep = wcschr(name,'\t');
+		unsigned long row = 0;
+		if (sep) { // Older sessions store just the path after the marker.
+			wchar_t *end;
+			row = wcstoul(name,&end,10);
+			if (end == name || end != sep || row > max_units) { error = ERROR_INVALID_DATA; break; }
+			name = sep+1;
+		}
+		if (wcslen(name) >= MAX_PATH) {
 			error = ERROR_INVALID_DATA;
 			break;
 		}
 		int before = tab_count;
-		change_document(restore_tab,line[1] ? line+1 : NULL);
-		if (*line == '*' && tab_count > before) target = active_tab;
+		change_document(restore_tab,*name ? name : NULL);
+		if (tab_count == before) continue;
+		if (*line == '*') target = active_tab;
+		doc.anchor = doc.cursor = doc.lines[min((int)row,doc.count-1)];
+		reveal();
 	}
 	destroy_document(&data);
 	if (error) { session_file[0] = 0; report(error); }
@@ -1779,6 +1793,12 @@ static void command(int id)
 		if (d == &doc) add_vertical_caret(id == cmd_cursor_above ? -1 : 1);
 		break;
 	case cmd_quick_swap: if (d == &doc) edit(NULL,0,quick_swap); break;
+	case cmd_unindent:
+		if (d == &doc) {
+			if (!trim_whitespace(TRUE)) report(ERROR_OUTOFMEMORY);
+			else reveal();
+		}
+		break;
 	case cmd_toggle_comment:
 	case cmd_move_up: case cmd_move_down: case cmd_duplicate_up: case cmd_duplicate_down:
 		if (d == &doc) edit_lines(id);
@@ -1899,10 +1919,11 @@ static int bound_command(UINT hotkey)
 {
 	if (LOWORD(hotkey) >= 256) return 0;
 	int id = bound[HIWORD(hotkey)][LOWORD(hotkey)];
+	if (id == cmd_unindent && snippet.count && hotkey == MAKELONG(VK_TAB,MOD_SHIFT)) return 0;
 	if (palette) {
 		switch (id) {
 		case cmd_delete_line: return cmd_cut;
-		case cmd_toggle_comment: case cmd_quick_swap: case cmd_function_start: return 0;
+		case cmd_unindent: case cmd_toggle_comment: case cmd_quick_swap: case cmd_function_start: return 0;
 		case cmd_scope_up: case cmd_indent_up: case cmd_indent_down: return 0;
 		case cmd_hints: case cmd_back: case cmd_forward: case cmd_prev_tab: case cmd_next_tab:
 		case cmd_bookmark: case cmd_next_bookmark: case cmd_definition: case cmd_switch_header_source:
@@ -1922,7 +1943,7 @@ static BOOL repeat_command(int id)
 	case cmd_move_up: case cmd_move_down: case cmd_duplicate_up: case cmd_duplicate_down:
 	case cmd_font_larger: case cmd_font_smaller: case cmd_cursor_above: case cmd_cursor_below:
 	case cmd_find_next: case cmd_find_previous: case cmd_next_match: case cmd_skip_match:
-	case cmd_delete_line: case cmd_paste: case cmd_undo: case cmd_redo: return TRUE;
+	case cmd_unindent: case cmd_delete_line: case cmd_paste: case cmd_undo: case cmd_redo: return TRUE;
 	}
 	return FALSE;
 }
