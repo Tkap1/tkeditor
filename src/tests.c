@@ -4137,6 +4137,179 @@ static void font_size_tests(void)
 	puts("Font resizing, glyph cache, palette layout and size limits passed");
 }
 
+static void wait_diff(void)
+{
+	assert(diff_job.thread && WaitForSingleObject(diff_job.thread,10000) == WAIT_OBJECT_0);
+	MSG message;
+	assert(PeekMessageW(&message,window,diff_finished,diff_finished,PM_REMOVE));
+	DispatchMessageW(&message);
+}
+
+static void git_diff_tests(void)
+{
+	assert(!diff_mode && !diff.count);
+	command(cmd_new);
+	command(cmd_git_diff);
+	press_ctrl('2',FALSE);
+	assert(!diff_mode && active_document() == &doc);
+	int columns = visible_columns();
+	wchar_t source[64];
+	wmemset(source,'\n',_countof(source));
+	wmemcpy(source+49,L"xyz",3);
+	edit(source,_countof(source),0);
+	press_ctrl(VK_HOME,FALSE);
+	SendMessageW(window,WM_SIZE,0,MAKELPARAM(600,tab_height()+2*pad+4*gpu.ch));
+	Document *d = &diff.buffer;
+	d->text = _wcsdup(L"--- a/test\n+++ b/test\n@@ -1,2 +1,2 @@\n"
+		L"-int n = 1;\r\n-old \U0001F600\n+int n = 2;\r\n+old \U0001F601\n"
+		L"@@ -4,0 +5 @@\n+++ new\n@@ -8,2 +8,0 @@\n-red\n-\n"
+		L"@@ -50 +50 @@\n-abc\n+xyz\n\\ No newline at end of file\n");
+	assert(d->text && parse_diff(&diff) && diff.count == 9 && d->count == diff.count);
+	DiffLine *lines = diff.lines;
+	assert(lines[0].begin == 8 && lines[0].end == 9 && lines[1].begin == 4);
+	assert(!wcscmp(d->text,L"int n = 1;\nold \U0001F600\nint n = 2;\nold \U0001F601\n++ new\nred\n\nabc\nxyz"));
+	assert(lines[4].row == 4 && lines[4].number == 5 && lines[5].number == -8);
+	assert(lines[5].row == 8 && lines[6].row == 8 && lines[6].number == -9);
+	assert(lines[7].row == 49 && lines[8].row == 49 && rows == 4 && paint(600,200));
+	assert(!diff_separator(0) && !diff_separator(4) && !diff_separator(5));
+	assert(diff_separator(7) && !diff_separator(8));
+	int y = tab_height()+pad+gpu.ch/2;
+	POINT mouse = {diff_origin(client_width),y};
+	assert(ClientToScreen(window,&mouse));
+	SendMessageW(window,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),MAKELPARAM(mouse.x,mouse.y));
+	assert(paint(600,200) && diff_top == 3 && !diff_active);
+	SendMessageW(window,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(mouse.x,mouse.y));
+	assert(!diff_top);
+	SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(diff_origin(client_width),y));
+	SendMessageW(window,WM_LBUTTONUP,0,0);
+	assert(active_document() == d && !d->cursor && top == -rows/2);
+	int narrow = 2*(diff_origin(client_width)-client_width/2+pad+5*gpu.cw);
+	SendMessageW(window,WM_SIZE,0,MAKELPARAM(narrow,tab_height()+2*pad+4*gpu.ch));
+	press_key(VK_END,FALSE,FALSE);
+	assert(diff_left == 6 && left == diff_left && paint(narrow,200));
+	press_key(VK_HOME,FALSE,FALSE);
+	assert(!diff_left && !left);
+	SendMessageW(window,WM_SIZE,0,MAKELPARAM(600,tab_height()+2*pad+4*gpu.ch));
+	press_key(VK_DOWN,FALSE,FALSE);
+	assert(d->cursor == d->lines[1] && top == 1-rows/2);
+	assert(doc.cursor == doc.lines[1] && doc.anchor == doc.cursor);
+	press_key(VK_NEXT,FALSE,FALSE);
+	assert(d->cursor == d->lines[5] && top == 8-rows/2);
+	assert(doc.cursor == doc.lines[8]);
+	press_key(VK_PRIOR,FALSE,FALSE);
+	press_ctrl(VK_DOWN,FALSE);
+	assert(d->cursor == d->lines[4] && top == 4-rows/2);
+	press_ctrl(VK_UP,FALSE);
+	assert(!d->cursor);
+	press_key(VK_END,FALSE,TRUE);
+	command(cmd_copy);
+	assert(!wcscmp(GlobalLock(test_clipboard),L"int n = 1;"));
+	GlobalUnlock(test_clipboard);
+	SendMessageW(window,WM_CHAR,'x',0);
+	press_key(VK_DELETE,FALSE,FALSE);
+	press_key(VK_BACK,FALSE,FALSE);
+	command(cmd_cut); command(cmd_paste); command(cmd_undo); command(cmd_delete_line);
+	command(cmd_toggle_comment); command(cmd_duplicate_down); command(cmd_find_replace);
+	assert(!palette && d->cursor == 10 && !d->anchor && !d->revision && !d->undo);
+	assert(!doc.cursor && doc.length == _countof(source));
+	command(cmd_find);
+	type_query(L"int n");
+	assert(finder.matches == 2);
+	type_query(L"\r");
+	assert(match_selected() && d->cursor == 5);
+	command(cmd_find_next);
+	assert(d->anchor == d->lines[2] && !doc.cursor && match_selected());
+	command(cmd_find_previous);
+	assert(!d->anchor && d->cursor == 5);
+	command(cmd_line);
+	type_query(L"50\r");
+	assert(d->cursor == d->lines[8] && top == 49-rows/2 && paint(600,200));
+	assert(diff_top == 7 && doc.cursor == doc.lines[49]);
+	int height = tab_height()+2*pad+6*gpu.ch;
+	SendMessageW(window,WM_SIZE,0,MAKELPARAM(600,height));
+	assert(paint(600,height) && diff_top == 6 && diff_row_at(gpu.ch) == 6);
+	assert(diff_row_at(4*gpu.ch-1) == 7 && diff_row_at(4*gpu.ch) == 7 && diff_row_at(5*gpu.ch) == 8);
+	press_key(VK_UP,FALSE,FALSE);
+	press_key(VK_UP,FALSE,TRUE);
+	assert(d->anchor == d->lines[7] && d->cursor == d->lines[6] && top == 8-rows/2);
+	command(cmd_copy);
+	assert(!wcscmp(GlobalLock(test_clipboard),L"\r\n"));
+	GlobalUnlock(test_clipboard);
+	press_key(VK_DOWN,FALSE,FALSE);
+	assert(d->cursor == d->lines[7] && top == 49-rows/2);
+	SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(text_origin(),y+3*gpu.ch));
+	SendMessageW(window,WM_LBUTTONUP,0,0);
+	assert(active_document() == &doc && doc.cursor == doc.lines[49]);
+	SendMessageW(window,WM_LBUTTONDOWN,0,MAKELPARAM(diff_origin(client_width)+gpu.cw,y+5*gpu.ch));
+	SendMessageW(window,WM_LBUTTONUP,0,0);
+	assert(diff_active && doc.cursor == doc.lines[49]+1 && doc.anchor == doc.cursor);
+	press_ctrl('1',FALSE);
+	assert(active_document() == &doc && doc.cursor == doc.lines[49]+1);
+	press_ctrl('2',FALSE);
+	assert(active_document() == d && d->cursor == d->lines[8]+1 && top == 49-rows/2);
+	diff_mode = TRUE;
+	command(cmd_git_diff);
+	assert(!diff_mode && !diff_active && doc.cursor == doc.lines[49]+1);
+	press_key(VK_RIGHT,FALSE,FALSE);
+	assert(doc.cursor == doc.lines[49]+2 && top == 49-rows/2);
+	free_find();
+	command(cmd_undo);
+	SendMessageW(window,WM_SIZE,0,MAKELPARAM(400,200));
+	columns = visible_columns();
+	puts("Compact Git rows, line numbers, navigation, focus, read-only selection and Find passed");
+
+	// Give Git a disposable working tree with this checkout's existing HEAD.
+	wchar_t exe[MAX_PATH], dir[MAX_PATH], marker[MAX_PATH], file[MAX_PATH];
+	if (GetFileAttributesW(L".git\\HEAD") != INVALID_FILE_ATTRIBUTES && git_executable(exe)) {
+		assert(GetTempFileNameW(L"build",L"git",0,dir));
+		assert(DeleteFileW(dir) && CreateDirectoryW(dir,NULL));
+		swprintf_s(marker,MAX_PATH,L"%s\\.git",dir);
+		swprintf_s(file,MAX_PATH,L"%s\\README.md",dir);
+		const char link[] = "gitdir: ../../.git\n";
+		write_fixture(marker,link,sizeof(link)-1);
+		write_fixture(file,"changed\n",8);
+		change_document(open_existing,file);
+		command(cmd_git_diff);
+		assert(diff_mode && diff_job.thread);
+		command(cmd_new);
+		wait_diff();
+		assert(diff_mode && !diff.count && !diff_job.thread);
+		command(cmd_close);
+		wait_diff();
+		assert(diff.count && diff.lines[diff.count-1].number == 1);
+		assert(!wcscmp(d->text+d->lines[d->count-1],L"changed"));
+		edit(L"more ",5,0);
+		command(cmd_save);
+		assert(diff.count);
+		wait_diff();
+		assert(diff.count && !wcscmp(d->text+d->lines[d->count-1],L"more changed"));
+		focus_diff(TRUE);
+		press_ctrl(VK_END,FALSE);
+		command(cmd_find);
+		type_query(L"more changed");
+		refresh_diff();
+		wait_diff();
+		assert(diff_active && d->cursor == d->length && finder.matches == 1);
+		type_query(L"\r");
+		assert(match_selected() && d->anchor == d->lines[d->count-1]);
+		wchar_t clean[MAX_PATH];
+		assert(GetTempFileNameW(dir,L"new",0,clean));
+		change_document(open_existing,clean);
+		wait_diff();
+		assert(diff_mode && !diff_active && !diff.count && visible_columns() == columns);
+		command(cmd_close);
+		assert(DeleteFileW(clean));
+		wait_diff();
+		assert(diff.count);
+		command(cmd_git_diff);
+		assert(!diff_mode && !diff.count);
+		command(cmd_close);
+		assert(DeleteFileW(file) && DeleteFileW(marker) && RemoveDirectoryW(dir));
+		puts("Git HEAD comparison, stale replies, tab switches and save refresh passed");
+	}
+	if (tab_count > 1 && !*path) command(cmd_close);
+}
+
 static void rendering(void)
 {
 	assert(init_document(&doc, NULL, 0));
@@ -4443,6 +4616,7 @@ static void rendering(void)
 	external_edits();
 	control_characters();
 	python_tests();
+	git_diff_tests();
 	shutdown_renderer();
 	DestroyWindow(window);
 	free_tabs();

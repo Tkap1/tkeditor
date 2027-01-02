@@ -3,6 +3,7 @@
 #include "index.h"
 #include "recent.h"
 #include "settings.h"
+#include "child.h"
 #include <windowsx.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -11,6 +12,29 @@
 static HWND window;
 static Document doc;
 static UINT document_id;
+static BOOL diff_mode, diff_active;
+static int diff_top, diff_left, diff_goal = -1;
+enum { diff_finished = WM_APP+4 };
+
+typedef struct {
+	int row, number, hunk, begin, end;
+} DiffLine;
+
+typedef struct {
+	Document buffer;
+	DiffLine *lines;
+	int count, max_number;
+} Diff;
+
+static Diff diff;
+static void reveal_diff(BOOL center);
+static void focus_diff(BOOL active);
+
+static Document *panel_document(void)
+{
+	return diff_active ? &diff.buffer : &doc;
+}
+
 static wchar_t path[MAX_PATH];
 static FileVersion disk_version;
 static wchar_t root[MAX_PATH];
@@ -62,8 +86,8 @@ static void title(void)
 		swprintf_s(size,_countof(size),L" [%d pt]",gpu.font_size);
 	int layer = settings[1].inherited_count || !settings[0].error_line;
 	if (settings[layer].error_line) settings_warning(layer,warning,_countof(warning));
-	swprintf_s(caption, _countof(caption), L"%s%s \u2014 tkeditor%s%s%s%s%s%s",
-		doc.saved == doc.revision ? L"" : L"*", *path ? path : L"Untitled", size,
+	swprintf_s(caption, _countof(caption), L"%s%s \u2014 tkeditor%s%s%s%s%s%s%s",
+		doc.saved == doc.revision ? L"" : L"*", *path ? path : L"Untitled", size, diff_mode ? L" [Git diff]" : L"",
 		*directory ? L" \u2014 " : L"",directory,
 		*warning ? L" [" : L"",warning,*warning ? L"]" : L"");
 	SetWindowTextW(window, caption);
@@ -93,7 +117,8 @@ static int text_origin(void)
 
 static int visible_columns(void)
 {
-	return max(1, (client_width-text_origin()-pad)/gpu.cw);
+	int width = diff.count ? client_width/2 : client_width;
+	return max(1, (width-text_origin()-pad)/gpu.cw);
 }
 
 static int pinned_header(int row, int first);
@@ -314,6 +339,7 @@ static int find_tab(const wchar_t *name)
 
 static void center_selection(int start, int end)
 {
+	focus_diff(FALSE);
 	single_cursor();
 	end_snippet();
 	doc.anchor = start;
@@ -329,6 +355,27 @@ static int word_class(const Document *d, int pos);
 typedef struct { int at, match; } BracePair;
 static const BracePair no_braces = {-1,-1};
 
+static UINT diff_ink(int number)
+{
+	if (glyph_mask(background_color)) return number < 0 ? RGB(154,22,32) : RGB(0,104,48);
+	return number < 0 ? RGB(255,144,148) : RGB(119,232,159);
+}
+
+static void draw_number(int n, int right, int y, UINT ink)
+{
+	for (; n; n /= 10) {
+		right -= gpu.cw;
+		draw_quad(right,y,gpu.cw,gpu.ch,ink,('0'+n%10) | glyph_mask(background_color));
+	}
+}
+
+static void draw_hyphens(int x, int right, int y, UINT color)
+{
+	UINT key = '-' | glyph_mask(background_color);
+	for (; x < right; x += gpu.cw)
+		draw_quad(x,y,gpu.cw,gpu.ch,color,key);
+}
+
 static int paint_line(Document *d, int row, int origin, int y, int scroll, int columns, int a, int b,
 	BracePair pair, SelectionMatches *occurrences)
 {
@@ -339,6 +386,8 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 	UINT mask = glyph_mask(background_color);
 	const UINT *colors = NULL;
 	UINT extension = CLR_INVALID;
+	const DiffLine *change = d == &diff.buffer ? diff.lines+row : NULL;
+	UINT base = change ? diff_ink(change->number) : foreground_color;
 	for (; p <= end && col <= scroll+columns; p = following(d, p)) {
 		while (hint < hints.count && hints.items[hint].pos == p) {
 			ArgumentHint *h = &hints.items[hint++];
@@ -354,18 +403,19 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 			int x = origin + (max(col,scroll)-scroll)*cw;
 			BOOL selected_cell = p >= a && p < b;
 			BOOL match = !selected_cell && occurrences && matching_cell(occurrences,p);
-			if (selected_cell || match)
+			BOOL changed = change && p-begin >= change->begin && p-begin < change->end;
+			if (selected_cell || match || changed)
 				draw_quad(x,y,(min(next,scroll+columns+1)-max(col,scroll))*cw,ch,
-					selected_cell ? selection_color : occurrence_color,0);
+					selected_cell ? selection_color : match ? occurrence_color : tint_background(base,38),0);
 			if (c != ' ' && c != '\t') {
-				if (first < 0) {
+				if (!change && first < 0) {
 					first = p;
 					colors = highlight_line(d,row,first-begin,columns+1,&extension);
 				}
 				UINT cell_mask = match ? glyph_mask(occurrence_color) : mask;
 				UINT key = c | cell_mask;
 				if (IS_HIGH_SURROGATE(c)) key |= (UINT)d->text[p+1] << 16;
-				UINT ink = colors ? colors[p-first] : foreground_color;
+				UINT ink = colors ? colors[p-first] : base;
 				if (match) {
 					if (abs(brightness(ink)-brightness(occurrence_color)) < 60000)
 						ink = cell_mask ? 0 : 0xffffff;
@@ -378,13 +428,12 @@ static int paint_line(Document *d, int row, int origin, int y, int scroll, int c
 		}
 		col = next;
 	}
-	if (extend_comments && p == end && end > begin) {
+	if (!change && extend_comments && p == end && end > begin) {
 		// The comment itself may be entirely left of the viewport.
 		if (first < 0 && scroll) highlight_line(d,row,end-begin,0,&extension);
 		if (extension != CLR_INVALID) {
-			int last = d == &doc ? (gpu.width-origin-1)/cw : columns;
-			for (int x = max(0,col-scroll+1); x <= last; ++x)
-				draw_quad(origin+x*cw,y,cw,ch,extension,'-' | mask);
+			int last = d == &doc ? gpu.width : origin+(columns+1)*cw;
+			draw_hyphens(origin+max(0,col-scroll+1)*cw,last,y,extension);
 		}
 	}
 	if (p == end && col >= scroll && end < d->length) {
@@ -418,6 +467,11 @@ static int motion_count;
 
 static void draw_caret(int row, int pos, int origin, int y, int columns)
 {
+	if (diff_active) {
+		int col = display_column(row,pos)-left;
+		if (col >= 0 && col <= columns) draw_quad(origin+col*gpu.cw,y,2,gpu.ch,ui.muted,0);
+		return;
+	}
 	if (motion_count || palette || !blink || GetFocus() != window) return;
 	int x = display_column(row,pos)-left;
 	paint_cursor_point(x,y,origin,columns,FALSE);
@@ -858,6 +912,8 @@ static void paint_function_header(int width, int origin, int columns)
 	draw_context(current_header.begin,current_header.end,origin,y,columns,background,ui.accent);
 }
 
+#include "git_diff.h"
+
 static BOOL paint(int width, int height)
 {
 	update_hints();
@@ -870,12 +926,15 @@ static BOOL paint(int width, int height)
 	BOOL moving = FALSE;
 	double now = cursor_smoothness || scroll_smoothness ? frame_time() : 0;
 	double view = interpolate(&scroll_motion,top,now,scroll_smoothness,reset,&moving);
-	BOOL reset_cursors = prepare_cursor_motion() || reset;
+	static BOOL reviewing;
+	BOOL reset_cursors = prepare_cursor_motion() || reset || reviewing;
+	reviewing = diff_active;
 	int a = min(doc.anchor, doc.cursor), b = max(doc.anchor, doc.cursor);
 	int cw = gpu.cw, ch = gpu.ch;
 	int origin = text_origin(), columns = visible_columns();
-	int caret_row = row_of(&doc, doc.cursor), stop = 0, caret = 0;
-	BracePair pair = palette ? no_braces : caret_braces();
+	int caret_row = row_of(&doc,doc.cursor);
+	int stop = 0, caret = 0;
+	BracePair pair = palette || diff_active ? no_braces : caret_braces();
 	const Settings *errors = settings_errors();
 	SelectionMatches occurrences = {.start = a, .length = b-a};
 	if (caret_count) a = b = 0;
@@ -904,11 +963,7 @@ static BOOL paint(int width, int height)
 		}
 		UINT ink = row == caret_row ? RGB(118,216,232) : RGB(128,142,163);
 		if (invalid) ink = RGB(255,154,154);
-		int right = origin-2*pad;
-		for (int n = show_line_numbers ? row+1 : 0; n; n /= 10) {
-			right -= cw;
-			draw_quad(right, y, cw, ch, ink, '0'+n%10);
-		}
+		if (show_line_numbers) draw_number(row+1,origin-2*pad,y,ink);
 		int begin = doc.lines[row];
 		if (caret_count) caret = paint_carets(caret,row,end,origin,y,columns);
 		int p = paint_line(&doc,row,origin,y,left,columns,a,b,pair,occurrences.length ? &occurrences : NULL);
@@ -933,10 +988,11 @@ static BOOL paint(int width, int height)
 		}
 		if (!caret_count && row == caret_row) draw_caret(row,doc.cursor,origin,y,columns);
 	}
-	if (motion_count) paint_moving_carets(now,view,origin,columns,reset_cursors,&moving);
+	if (motion_count && !diff_active) paint_moving_carets(now,view,origin,columns,reset_cursors,&moving);
 	draw_quad(origin-pad, 0, 1, height, RGB(43,50,62), 0);
 	if (caret_row >= view+1 && pinned_header(caret_row,first) >= 0)
 		paint_function_header(width,origin,columns);
+	if (diff.count) paint_diff(width,height);
 	paint_tabs(width);
 	find_banner(width,TRUE);
 	if (palette) paint_palette(now,&moving);
@@ -1039,6 +1095,7 @@ static DWORD reload_document(void)
 	destroy_document(&doc);
 	doc = next;
 	++document_id;
+	if (diff_mode) refresh_diff();
 	goal = -1;
 	top = min(top, max(-first_slot, doc.count-1-last_slot));
 	if (visible) reveal();
@@ -1135,6 +1192,7 @@ static BOOL save_document(BOOL as)
 	}
 	refresh_bookmarks(&doc);
 	wcscpy_s(path, MAX_PATH, name);
+	if (diff_mode) refresh_diff();
 	if (visit_file && !same) wcscpy_s(visit_file->name,MAX_PATH,path);
 	save_bookmarks();
 	title();
@@ -1177,6 +1235,7 @@ static void activate_tab(int index)
 	assert(index >= 0 && index < tab_count);
 	close_palette();
 	if (index == active_tab) return;
+	if (diff.count) clear_diff();
 	Tab *old = &tabs[active_tab];
 	*old = (Tab){doc,disk_version,{0},top,left,goal,caret_count,primary_index,untitled,carets,snippet,visit_file,document_id+1};
 	wcscpy_s(old->name,MAX_PATH,path);
@@ -1197,6 +1256,7 @@ static void activate_tab(int index)
 	*next = (Tab){0};
 	++document_id;
 	check_document();
+	if (diff_mode) refresh_diff();
 	title();
 	reset_blink();
 }
@@ -1249,6 +1309,7 @@ static void close_tab(int index)
 		next_untitled = 2;
 		disk_version = (FileVersion){0};
 		++document_id;
+		if (diff_mode) refresh_diff();
 		top = left = 0;
 		goal = -1;
 		title();
@@ -1395,7 +1456,7 @@ static void switch_header_source(void)
 
 static Document *active_document(void)
 {
-	return replacement_focus ? &replace_input : palette ? &query : &doc;
+	return replacement_focus ? &replace_input : palette ? &query : panel_document();
 }
 
 static void move_caret(Document *d, int pos, BOOL extend)
@@ -1405,7 +1466,8 @@ static void move_caret(Document *d, int pos, BOOL extend)
 	if (!extend) d->anchor = pos;
 	if (d == &doc && snippet.count && !inside_stop(min(pos,d->anchor), max(pos,d->anchor)))
 		end_snippet();
-	if (d != &doc) reset_blink();
+	if (d == &diff.buffer) reveal_diff(FALSE);
+	else if (d != &doc) reset_blink();
 	else reveal();
 }
 
@@ -1544,7 +1606,7 @@ static BOOL swap_change(Change *c, int anchor, int pos)
 static BOOL newline_change(Change *c)
 {
 	int pos = c->a, row = row_of(&doc,pos), start = doc.lines[row];
-	int indent = indentation_at(row,pos), eol = doc.crlf ? 2 : 1;
+	int indent = indentation_at(&doc,row,pos), eol = doc.crlf ? 2 : 1;
 	BOOL after_brace = pos == c->b && pos > start && doc.text[pos-1] == '{';
 	int prefix = eol+indent;
 	c->trailing = after_brace && doc.text[pos] == '}' ? prefix : 0;
@@ -1577,6 +1639,7 @@ static BOOL deletion_range(const Document *d, Change *c, int deletion)
 static void edit(const wchar_t *s, int n, int operation)
 {
 	Document *d = active_document();
+	if (d == &diff.buffer) return;
 	BOOL multi = d == &doc && caret_count;
 	int total = multi ? caret_count : 1;
 	if (d != &doc && n) {
@@ -1729,6 +1792,7 @@ static int hovered_identifier(void)
 	if (!GetCursorPos(&mouse) || WindowFromPoint(mouse) != window || !ScreenToClient(window,&mouse))
 		return -1;
 	int x = mouse.x-text_origin(), y = mouse.y-tab_height()-pad;
+	if (diff.count && mouse.x >= client_width/2) return -1;
 	if (x < 0 || y < 0) return -1;
 	int row = top+y/gpu.ch;
 	if (row < 0 || row >= doc.count) return -1;
@@ -1753,6 +1817,8 @@ static void update_layout(int width, int height)
 	rows = max(1,(height-tab_height()-2*pad)/gpu.ch);
 	client_width = width;
 	update_scroll_limits();
+	if (diff_active) reveal_diff(FALSE);
+	else diff_follow_top = INT_MIN;
 	if (palette) select_result(selected);
 	redraw();
 }
@@ -1765,8 +1831,36 @@ static void navigate_carets(int key, BOOL ctrl, BOOL shift);
 static void command(int id)
 {
 	Document *d = active_document();
+	if (diff_active) {
+		switch (id) {
+		case cmd_save: case cmd_as: case cmd_snippet: case cmd_python: case cmd_find_replace:
+		case cmd_next_match: case cmd_skip_match: case cmd_line_cursors: case cmd_bookmark:
+		case cmd_function_start: case cmd_definition: case cmd_hints: return;
+		case cmd_cut: case cmd_paste: case cmd_delete_line: case cmd_undo: case cmd_redo:
+			if (d == &diff.buffer) return;
+			break;
+		}
+	}
 	switch (id) {
 	case cmd_palette: show_palette(action_palette); break;
+	case cmd_focus_left:
+		if (diff_active) {
+			focus_diff(FALSE);
+			reveal();
+		}
+		break;
+	case cmd_focus_right:
+		if (diff.count && !diff_active) {
+			focus_diff(TRUE);
+			reveal_diff(FALSE);
+		}
+		break;
+	case cmd_git_diff:
+		if (!diff_mode && !git_directory(path)) break;
+		diff_mode = !diff_mode;
+		refresh_diff();
+		title();
+		break;
 	case cmd_prev_tab: case cmd_next_tab: cycle_tab(id == cmd_prev_tab ? -1 : 1); break;
 	case cmd_hints:
 		if (!hints_held && !*definition.name && (!*path || c_source(path))) {
@@ -1788,7 +1882,7 @@ static void command(int id)
 		}
 		update_layout(client.right,client.bottom);
 		title();
-		if (visible) reveal();
+		if (visible && !diff_active) reveal();
 		break;
 	}
 	case cmd_open:
@@ -1814,10 +1908,10 @@ static void command(int id)
 	case cmd_line: show_palette(line_palette); break;
 	case cmd_function_start: jump_to_function(function_jump_target(),FALSE); break;
 	case cmd_scope_up:
-		if (d == &doc) navigate_carets(scope_up,FALSE,FALSE);
+		if (!palette) navigate_carets(scope_up,FALSE,FALSE);
 		break;
 	case cmd_indent_up: case cmd_indent_down:
-		if (d == &doc) navigate_carets(id == cmd_indent_up ? same_indent_up : same_indent_down,FALSE,FALSE);
+		if (!palette) navigate_carets(id == cmd_indent_up ? same_indent_up : same_indent_down,FALSE,FALSE);
 		break;
 	case cmd_find: show_palette(find_palette); break;
 	case cmd_find_replace: show_palette(replace_palette); break;
@@ -1868,6 +1962,7 @@ static void command(int id)
 	case cmd_paste: paste(d); break;
 	case cmd_all:
 		d->anchor = 0;
+		if (d == &diff.buffer) diff_goal = -1;
 		if (d == &doc) goal = -1;
 		move_caret(d, d->length, TRUE);
 		break;
@@ -1915,7 +2010,7 @@ static BOOL navigate(Document *d, Caret *caret, int key, BOOL ctrl, BOOL shift)
 		else p = ctrl ? word_boundary(d, p, FALSE) : following(d,p);
 		break;
 	case VK_HOME: {
-		if (ctrl || d != &doc) { p = 0; break; }
+		if (ctrl || d != panel_document()) { p = 0; break; }
 		int first = first_nonblank(d, row);
 		p = first < 0 || p == first ? d->lines[row] : first;
 		break;
@@ -1931,9 +2026,9 @@ static BOOL navigate(Document *d, Caret *caret, int key, BOOL ctrl, BOOL shift)
 		if (caret->goal < 0) caret->goal = column_in_row(d,row,p);
 		int target = row+delta;
 		if (key == scope_up || key == same_indent_up || key == same_indent_down) {
-			assert(d == &doc);
+			assert(d == panel_document());
 			int level = key == scope_up ? scope_indent(d,row) :
-				column_in_row(d,row,d->lines[row]+indentation_at(row,p));
+				column_in_row(d,row,d->lines[row]+indentation_at(d,row,p));
 			if (key == scope_up && !level) return TRUE;
 			for (; target >= 0 && target < d->count; target += delta) {
 				int first = first_nonblank(d,target);
@@ -1942,13 +2037,17 @@ static BOOL navigate(Document *d, Caret *caret, int key, BOOL ctrl, BOOL shift)
 				if (key == scope_up ? indent < level : indent == level) break;
 			}
 			if (target < 0 || target >= d->count) return TRUE;
+		} else if (d == &diff.buffer && ctrl && (key == VK_UP || key == VK_DOWN)) {
+			int hunk = diff.lines[row].hunk;
+			if (delta < 0) target = row == hunk && row ? diff.lines[row-1].hunk : hunk;
+			else while (target < d->count && diff.lines[target].hunk == hunk) ++target;
 		} else if (ctrl && (key == VK_UP || key == VK_DOWN) && target >= 0 && target < d->count) {
 			BOOL blank = blank_line(d, target);
 			do { target += delta; }
 			while (target >= 0 && target < d->count && blank_line(d, target) == blank);
 		}
 		p = position_at(d, target, caret->goal);
-	} else if (d == &doc) caret->goal = -1;
+	} else caret->goal = -1;
 	caret->pos = p;
 	if (!shift) caret->anchor = p;
 	return TRUE;
@@ -1961,7 +2060,7 @@ static void key_down(int key)
 	case VK_ESCAPE:
 		if (finder.current) { finder.current = 0; redraw(); }
 		if (!hint_key) hide_hints();
-		if (caret_count || snippet.count) {
+		if (!diff_active && (caret_count || snippet.count)) {
 			single_cursor();
 			end_snippet();
 			redraw();
@@ -1982,9 +2081,10 @@ static void navigate_carets(int key, BOOL ctrl, BOOL shift)
 		merge_carets();
 		reveal();
 	} else {
-		Caret c = {d->anchor,d->cursor,goal};
+		Caret c = {d->anchor,d->cursor,d == &diff.buffer ? diff_goal : goal};
 		if (!navigate(d,&c,key,ctrl,shift)) return;
 		if (d == &doc) goal = c.goal;
+		if (d == &diff.buffer) diff_goal = c.goal;
 		move_caret(d,c.pos,shift);
 	}
 }
@@ -1999,6 +2099,7 @@ static int bound_command(UINT hotkey)
 		case cmd_delete_line: return cmd_cut;
 		case cmd_unindent: case cmd_toggle_comment: case cmd_quick_swap: case cmd_function_start: return 0;
 		case cmd_scope_up: case cmd_indent_up: case cmd_indent_down: return 0;
+		case cmd_git_diff: case cmd_focus_left: case cmd_focus_right:
 		case cmd_hints: case cmd_back: case cmd_forward: case cmd_prev_tab: case cmd_next_tab:
 		case cmd_bookmark: case cmd_next_bookmark: case cmd_definition: case cmd_switch_header_source:
 		case cmd_next_match: case cmd_skip_match: case cmd_cursor_above: case cmd_cursor_below:
@@ -2078,7 +2179,7 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 		if (!palette || !palette_key((int)w)) key_down((int)w);
 		return 0;
 	case WM_CHAR: {
-		if (palette == tab_palette) return 0;
+		if (palette == tab_palette || (diff_active && !palette)) return 0;
 		wchar_t c = (wchar_t)w;
 		wchar_t pair[] = {high, c};
 		high = 0;
@@ -2144,9 +2245,12 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 				if (index < tab_count && (index-first_tab+1)*size <= client_width) activate_tab(index);
 				return 0;
 			}
-			x -= text_origin();
+			int view = top;
+			if (down) focus_diff(diff.count && x >= client_width/2);
+			if (!diff_active && diff.count) x = min(x,client_width/2-1);
+			x -= diff_active ? diff_origin(client_width) : text_origin();
 			y -= tab_height()+pad;
-			if (down && y < gpu.ch) {
+			if (!diff_active && down && y < gpu.ch) {
 				int caret_row = row_of(&doc,doc.cursor);
 				int begin = pinned_header(caret_row,top);
 				if (caret_row > top && begin >= 0) {
@@ -2154,9 +2258,10 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 					return 0;
 				}
 			}
-			offset = left;
-			row = top + (y < 0 ? -1 : y/gpu.ch);
-			goal = -1;
+			offset = diff_active ? diff_left : left;
+			row = diff_active ? diff_row_at(y) : view + (y < 0 ? -1 : y/gpu.ch);
+			if (diff_active) diff_goal = -1;
+			else goal = -1;
 		}
 		if (down) { SetFocus(hwnd); SetCapture(hwnd); }
 		int col = offset + (x < 0 ? -1 : (x+gpu.cw/2)/gpu.cw);
@@ -2179,9 +2284,17 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 			wheel %= WHEEL_DELTA;
 			return 0;
 		}
-		top -= 3*(wheel/WHEEL_DELTA);
+		int step = -3*(wheel/WHEEL_DELTA);
 		wheel %= WHEEL_DELTA;
-		top = max(-first_slot, min(top, doc.count-1-last_slot));
+		if (diff.count && mouse.x >= client_width/2) {
+			int next = max(0,min(diff_top+step,diff_start(diff.count-1,rows-1)));
+			if (next != diff_top) {
+				diff_top = next;
+				if (diff_active) center_change(min(diff.count-1,diff_row_at(rows*gpu.ch/2)),
+					column_of(&diff.buffer,diff.buffer.cursor));
+				diff_follow_top = top;
+			}
+		} else top = max(-first_slot,min(top+step,doc.count-1-last_slot));
 		redraw();
 		return 0;
 	}
@@ -2194,7 +2307,11 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 			if (resizing) render_before_blocking();
 		}
 		return 0;
-	case WM_SETFOCUS: if (gpu.cw) reset_blink(); return 0;
+	case diff_finished: finish_diff(); return 0;
+	case WM_SETFOCUS:
+		if (diff_mode) refresh_diff();
+		if (gpu.cw) reset_blink();
+		return 0;
 	case WM_KILLFOCUS:
 		if (palette == tab_palette) close_palette();
 		hint_key = 0; hide_hints(); KillTimer(hwnd, 1); high = 0; redraw(); return 0;
@@ -2292,7 +2409,7 @@ static void dispatch_editor_message(MSG *msg)
 	BOOL translate = TRUE;
 	if (key) {
 		UINT hotkey = current_hotkey((UINT)msg->wParam);
-		const Snippet *script = palette ? NULL : python_binding(hotkey);
+		const Snippet *script = palette || diff_active ? NULL : python_binding(hotkey);
 		if (script) {
 			if (!(msg->lParam & (1L<<30))) run_python(script);
 			return;

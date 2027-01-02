@@ -46,9 +46,7 @@ static const wchar_t python_bridge[] =
 	L" reply.flush()\n"
 	L" del data";
 
-static struct {
-	HANDLE process, input, output;
-} interpreter;
+static Child interpreter;
 
 static struct {
 	HANDLE thread;
@@ -61,10 +59,7 @@ static struct {
 
 static void close_python(void)
 {
-	if (interpreter.input) CloseHandle(interpreter.input);
-	if (interpreter.output) CloseHandle(interpreter.output);
-	if (interpreter.process) CloseHandle(interpreter.process);
-	memset(&interpreter,0,sizeof(interpreter));
+	close_child(&interpreter);
 }
 
 static BOOL python_executable(wchar_t *exe, BOOL *launcher)
@@ -98,28 +93,9 @@ static BOOL start_python(BOOL quiet)
 		return FALSE;
 	}
 	swprintf_s(cmd,_countof(cmd),L"\"%s\" %s-I -X utf8 -c \"%s\"",exe,launcher ? L"-3 " : L"",python_bridge);
-	SECURITY_ATTRIBUTES sa = {sizeof(sa),NULL,TRUE};
-	PROCESS_INFORMATION pi = {0};
-	STARTUPINFOW si = {.cb=sizeof(si),.dwFlags=STARTF_USESTDHANDLES};
-	si.hStdError = CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ | FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,NULL);
-	BOOL ok = si.hStdError != INVALID_HANDLE_VALUE &&
-		CreatePipe(&si.hStdInput,&interpreter.input,&sa,0) &&
-		SetHandleInformation(interpreter.input,HANDLE_FLAG_INHERIT,0) &&
-		CreatePipe(&interpreter.output,&si.hStdOutput,&sa,0) &&
-		SetHandleInformation(interpreter.output,HANDLE_FLAG_INHERIT,0) &&
-		CreateProcessW(exe,cmd,NULL,NULL,TRUE,CREATE_NO_WINDOW,NULL,NULL,&si,&pi);
-	DWORD error = GetLastError();
-	if (si.hStdInput) CloseHandle(si.hStdInput);
-	if (si.hStdOutput) CloseHandle(si.hStdOutput);
-	if (si.hStdError != INVALID_HANDLE_VALUE) CloseHandle(si.hStdError);
-	if (!ok) {
-		close_python();
-		if (!quiet) report(error);
-		return FALSE;
-	}
-	CloseHandle(pi.hThread);
-	interpreter.process = pi.hProcess;
-	return TRUE;
+	DWORD error = start_child(&interpreter,exe,cmd,NULL);
+	if (error && !quiet) report(error);
+	return !error;
 }
 
 static BOOL read_python(void *data, DWORD size)

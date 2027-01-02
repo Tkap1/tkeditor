@@ -35,6 +35,9 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Go to Symbol | Ctrl+Shift+O | Filter symbols in the current file or the workspace. |
 | Go to Definition | Ctrl+O | Jump to a likely C/C++ definition for the identifier at the caret or pointer. |
 | Show Function Hints | Hold Alt | Show parameter names and types inline at C/C++ calls. |
+| Toggle Git Diff | - | Compare the current file with HEAD in a synchronized panel. |
+| Focus Left Panel | Ctrl+1 | Return to the editable file. |
+| Focus Right Panel | Ctrl+2 | Focus the read-only diff when visible. |
 | Go to Line | Ctrl+G | Jump to the start of a numbered line. |
 | Go to Function Start | Ctrl+J | Jump to the function declaration. Press again to jump to its closing brace. |
 | Go Back | Alt+Left | Return to the previous line or file in cursor history. |
@@ -80,6 +83,20 @@ Press **F1** and type a command name or its internal name to filter the palette.
 | Scroll | Mouse wheel | Scroll the document vertically. |
 | Increase Font Size | Ctrl+Numpad + | Enlarge text by one point across tabs and dialogs. |
 | Decrease Font Size | Ctrl+Numpad - | Shrink text by one point across tabs and dialogs. |
+
+### Git diff
+
+Press **F1** and run **Toggle Git Diff** (`toggle_git_diff`). Run it again to turn it off. Git must be on PATH. The command looks for a `.git` directory or worktree file above the current file. Outside a repository it leaves the editor unchanged.
+
+The left side stays editable. The right side shows only changes from `git diff HEAD` for the saved file, including staged and unstaged changes. Save to include your latest edits. The comparison also refreshes on tab switches, file reloads and when the editor regains focus.
+
+The right panel lists only changed lines. Red removals carry their original line numbers and green additions carry their current line numbers. Small edits get stronger highlighting on the changed spans. Three full-width rows of hyphens separate groups with five or more unchanged lines between them. Selection, copying and navigation skip these dividers.
+
+Click the right panel to review changes. Arrow keys, Home, End, Page Up, Page Down, Shift selection, Select All and Copy work there. Ctrl+Up and Ctrl+Down jump between change groups. The left panel centers the corresponding line and moves its caret to the matching column, stopping at the end of shorter lines. Leaving diff mode keeps the caret there. Horizontal scrolling in the diff moves the left panel to the same column. For a deletion the editor shows the point where the lines were removed. The mouse wheel scrolls the panel under the pointer.
+
+Find, F3 and Shift+F3 search the active panel. Go to Line in the diff uses the displayed numbers and prefers the current version when both versions have the same number. The diff is read-only. Press **Ctrl+1** (`focus_left_panel`) to resume editing or **Ctrl+2** (`focus_right_panel`) to return to the diff.
+
+The title bar shows **[Git diff]** while the mode is on. Switching files keeps the mode active. Files with no text diff, including clean and untracked files, use the full width. Repositories without a first commit have no HEAD to compare against.
 
 ## Build and run
 

@@ -7,7 +7,8 @@ enum { cmd_new = 1, cmd_open, cmd_save, cmd_as, cmd_close, cmd_reopen,
 	cmd_switch_header_source, cmd_bookmark, cmd_next_bookmark, cmd_definition, cmd_function_start,
 	cmd_duplicate_up, cmd_duplicate_down, cmd_move_up, cmd_move_down, cmd_cursor_above, cmd_cursor_below,
 	cmd_back, cmd_forward, cmd_font_larger, cmd_font_smaller, cmd_scope_up, cmd_indent_up, cmd_indent_down,
-	cmd_palette, cmd_prev_tab, cmd_next_tab, cmd_hints, cmd_toggle_comment, cmd_quick_swap, cmd_unindent, cmd_count };
+	cmd_palette, cmd_prev_tab, cmd_next_tab, cmd_hints, cmd_toggle_comment, cmd_quick_swap, cmd_unindent,
+	cmd_git_diff, cmd_focus_left, cmd_focus_right, cmd_count };
 
 static const struct {
 	int id;
@@ -66,6 +67,9 @@ static const struct {
 	{cmd_prev_tab, L"Previous Tab", L"previous_tab"},
 	{cmd_next_tab, L"Next Tab", L"next_tab"},
 	{cmd_hints, L"Show Function Hints", L"show_function_hints"},
+	{cmd_git_diff, L"Toggle Git Diff", L"toggle_git_diff"},
+	{cmd_focus_left, L"Focus Left Panel", L"focus_left_panel"},
+	{cmd_focus_right, L"Focus Right Panel", L"focus_right_panel"},
 };
 
 static UINT parse_hotkey(const wchar_t *p)

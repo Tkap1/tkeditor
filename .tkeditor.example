@@ -103,3 +103,6 @@ command_palette: "F1";
 previous_tab: "Ctrl+PageUp";
 next_tab: "Ctrl+PageDown";
 show_function_hints: "Alt";
+toggle_git_diff: null;
+focus_left_panel: "Ctrl+1";
+focus_right_panel: "Ctrl+2";

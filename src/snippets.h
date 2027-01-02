@@ -87,17 +87,17 @@ static BOOL edit_stop(int a, int b, const wchar_t *s, int n)
 	return TRUE;
 }
 
-static int indentation_at(int row, int pos)
+static int indentation_at(const Document *d, int row, int pos)
 {
-	int first = first_nonblank(&doc, row);
-	return (first < 0 ? pos : min(first, pos)) - doc.lines[row];
+	int first = first_nonblank(d, row);
+	return (first < 0 ? pos : min(first, pos)) - d->lines[row];
 }
 
 static void insert_snippet(const wchar_t *body)
 {
 	int start = min(doc.anchor, doc.cursor), end = max(doc.anchor, doc.cursor);
 	int row = row_of(&doc, start);
-	int indent = indentation_at(row, start), markers = 0;
+	int indent = indentation_at(&doc,row,start), markers = 0;
 	long long size = wcslen(body);
 	for (const wchar_t *p = body; *p; ++p) {
 		if (*p == '\n') size += indent+doc.crlf;

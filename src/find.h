@@ -62,8 +62,9 @@ static void begin_find(void);
 
 static BOOL match_selected(void)
 {
-	return finder.current && document_id == finder.document && doc.revision == finder.revision &&
-		doc.anchor == finder.start && doc.cursor == finder.end && !caret_count;
+	Document *d = panel_document();
+	return finder.current && document_id == finder.document && d->revision == finder.revision &&
+		d->anchor == finder.start && d->cursor == finder.end && (diff_active || !caret_count);
 }
 
 static void select_match(int a, int b, int current, int total)
@@ -74,8 +75,13 @@ static void select_match(int a, int b, int current, int total)
 	finder.start = a;
 	finder.end = b;
 	finder.document = document_id;
-	finder.revision = doc.revision;
-	center_selection(a,b);
+	finder.revision = panel_document()->revision;
+	if (diff_active) {
+		diff.buffer.anchor = a;
+		diff.buffer.cursor = b;
+		diff_goal = -1;
+		reveal_diff(TRUE);
+	} else center_selection(a,b);
 }
 
 static void stop_find_count(void)
@@ -216,7 +222,7 @@ static BOOL read_find_match(const Document *d, URegularExpression *pattern, UINT
 static BOOL next_find_match(int *a, int *b, UErrorCode *status)
 {
 	while (advance_find(finder.pattern,status))
-		if (read_find_match(&doc,finder.pattern,finder.active,a,b,status)) return TRUE;
+		if (read_find_match(panel_document(),finder.pattern,finder.active,a,b,status)) return TRUE;
 	return FALSE;
 }
 
@@ -231,7 +237,7 @@ static void continue_find_count(void)
 	UErrorCode status = U_ZERO_ERROR;
 	int a, b, steps = 0;
 	while (advance_find(finder.counter,&status)) {
-		if (read_find_match(&doc,finder.counter,finder.options,&a,&b,&status)) {
+		if (read_find_match(panel_document(),finder.counter,finder.options,&a,&b,&status)) {
 			if (palette == replace_palette && !add_range(&finder.draft,a,b)) {
 				finder.message = L"Too many matches for available memory";
 				break;
@@ -258,7 +264,8 @@ static void update_find_count(void)
 	finder.waiting = finder.submit_pending = FALSE;
 	free_ranges(&finder.draft);
 	finder.matches = 0;
-	finder.initial.line_start = doc.lines[row_of(&doc,doc.cursor)];
+	Document *d = panel_document();
+	finder.initial.line_start = d->lines[row_of(d,d->cursor)];
 	finder.message = NULL;
 	if (replace_all_files) {
 		if (!*root) finder.message = L"Launch with a file or directory to search all files";
@@ -269,7 +276,7 @@ static void update_find_count(void)
 	finder.counter = compile_find();
 	if (!finder.counter) return;
 	UErrorCode status = U_ZERO_ERROR;
-	uregex_setText(finder.counter,doc.text,doc.length,&status);
+	uregex_setText(finder.counter,d->text,d->length,&status);
 	if (U_FAILURE(status)) {
 		finder.message = L"Could not count matches";
 		stop_find_count();
@@ -282,8 +289,9 @@ static void find_in_document(BOOL backward)
 {
 	assert(finder.pattern);
 	UErrorCode status = U_ZERO_ERROR;
-	uregex_setText(finder.pattern,doc.text,doc.length,&status);
-	int lo = min(doc.anchor,doc.cursor), hi = max(doc.anchor,doc.cursor);
+	Document *d = panel_document();
+	uregex_setText(finder.pattern,d->text,d->length,&status);
+	int lo = min(d->anchor,d->cursor), hi = max(d->anchor,d->cursor);
 	int a = -1, b = -1;
 	int current = 1, total = finder.total;
 	if (!match_selected()) {

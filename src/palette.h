@@ -154,7 +154,15 @@ static int requested_line(void)
 		int digit = *p-'0';
 		if (line > (INT_MAX-digit)/10) return 0;
 		line = line*10+digit;
-		if (line > doc.count) return 0;
+		if (line > (diff_active ? diff.max_number : doc.count)) return 0;
+	}
+	if (diff_active && line) {
+		int removed = 0;
+		for (int i = 0; i < diff.count; ++i) {
+			if (diff.lines[i].number == line) return i+1;
+			if (diff.lines[i].number == -line) removed = i+1;
+		}
+		return removed;
 	}
 	return line;
 }
@@ -340,6 +348,12 @@ static void accept_result(int i)
 		int line = requested_line();
 		if (!line) return;
 		close_palette();
+		if (diff_active) {
+			diff.buffer.cursor = diff.buffer.anchor = diff.buffer.lines[line-1];
+			diff_goal = -1;
+			reveal_diff(TRUE);
+			return;
+		}
 		single_cursor();
 		end_snippet();
 		doc.anchor = doc.cursor = doc.lines[line-1];
@@ -518,7 +532,7 @@ static void paint_preview(Layout p, int x, Document *d, SearchHit hit)
 	rounded_box(p.x+pad,y,p.w-2*pad,p.context*ch,4,background_color);
 	int pos = hit_position(d,hit);
 	if (pos < 0) { label(x,y,L"Preview unavailable",p.cells,muted,NULL); return; }
-	int gutter = line_number_cells(d->count);
+	int gutter = line_number_cells(d == &diff.buffer ? diff.max_number : d->count);
 	int width = p.cells-gutter;
 	if (width < 1) return;
 	int column = column_in_row(d,hit.row,pos);
@@ -530,7 +544,8 @@ static void paint_preview(Layout p, int x, Document *d, SearchHit hit)
 		if (row == hit.row) draw_quad(p.x+pad,line_y,p.w-2*pad,ch,tint_background(RGB(94,142,188),20),0);
 		if (gutter) {
 			wchar_t number[16];
-			swprintf_s(number,_countof(number),L"%*d",gutter-1,row+1);
+			int n = d == &diff.buffer ? abs(diff.lines[row].number) : row+1;
+			swprintf_s(number,_countof(number),L"%*d",gutter-1,n);
 			label(x,line_y,number,gutter,row == hit.row ? accent : muted,NULL);
 		}
 		int origin = x+gutter*cw;
@@ -686,11 +701,12 @@ static void paint_palette(double now, BOOL *moving)
 	if (find_dialog()) { paint_find(p,x); return; }
 	if (palette == line_palette) {
 		wchar_t range[64];
-		swprintf_s(range, _countof(range), L"Enter a line number from 1 to %d", doc.count);
+		if (diff_active) wcscpy_s(range,_countof(range),L"Enter a changed line number");
+		else swprintf_s(range, _countof(range), L"Enter a line number from 1 to %d", doc.count);
 		int line = requested_line();
 		UINT ink = *query.text && !line ? ui.error : muted;
 		label(x,p.list+4,range,p.cells,ink,NULL);
-		if (line) paint_preview(p,x,&doc,(SearchHit){.row = line-1});
+		if (line) paint_preview(p,x,panel_document(),(SearchHit){.row = line-1});
 		return;
 	}
 	if (!results) label(x,p.list+4,*query.text ? L"No matches" :
