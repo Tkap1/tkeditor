@@ -204,10 +204,13 @@ static void close_palette(void)
 {
 	hide_hints();
 	if (*definition.name) cancel_search();
-	if (find_dialog()) stop_find_count();
+	if (find_dialog()) {
+		stop_find_count();
+		finder.submit_pending = FALSE;
+	}
 	if (palette == replace_palette) {
 		if (replace_all_files) cancel_search();
-		finder.submit_pending = finder.waiting = FALSE;
+		finder.waiting = FALSE;
 		free_ranges(&finder.draft);
 		destroy_document(&replace_input);
 		replacement_focus = replace_all_files = FALSE;
@@ -330,7 +333,7 @@ static void accept_result(int i)
 {
 	if (find_dialog()) {
 		if (palette == replace_palette) begin_replace();
-		else if (submit_find()) find_in_document(TRUE,FALSE);
+		else begin_find();
 		return;
 	}
 	if (palette == line_palette) {

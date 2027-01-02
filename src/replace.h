@@ -7,9 +7,6 @@ static struct {
 	FindRanges local, *files;
 	int file, item, remaining;
 	wchar_t text[MAX_PATH];
-	UINT document;
-	unsigned long long revision;
-	int start, end;
 } replacing;
 
 static void end_replace(void)
@@ -18,18 +15,13 @@ static void end_replace(void)
 	free_ranges(&replacing.local);
 	free_replace_files(replacing.files,&replacing.index);
 	memset(&replacing,0,sizeof(replacing));
+	finder.current = 0;
 	redraw();
 }
 
 static FindRanges *replace_ranges(void)
 {
 	return replacing.files ? &replacing.files[replacing.file] : &replacing.local;
-}
-
-static BOOL replace_selection_valid(void)
-{
-	return document_id == replacing.document && doc.revision == replacing.revision &&
-		doc.anchor == replacing.start && doc.cursor == replacing.end && !caret_count;
 }
 
 // The workspace worker counts only. Collect positions from the actual
@@ -88,11 +80,11 @@ static void select_replacement(int direction)
 	FindRange hit = r->items[replacing.item];
 	int a = hit.start+r->shift, b = hit.end+r->shift;
 	assert(a >= 0 && a <= b && b <= doc.length);
-	replacing.start = a;
-	replacing.end = b;
-	replacing.document = document_id;
-	replacing.revision = doc.revision;
-	center_selection(a,b);
+	// Removing a match leaves its successor at the same rank, even across files.
+	int current = finder.current+direction;
+	if (current < 1) current = replacing.remaining;
+	if (current > replacing.remaining) current = 1;
+	select_match(a,b,current,replacing.remaining);
 }
 
 static void begin_replace(void)
@@ -104,6 +96,7 @@ static void begin_replace(void)
 	if (!submit_find()) return;
 	wcscpy_s(replacing.text,MAX_PATH,replace_input.text);
 	replacing.remaining = finder.matches;
+	finder.current = 1;
 	if (replace_all_files) {
 		replacing.index = scan.index;
 		replacing.files = scan.ranges;
@@ -119,12 +112,12 @@ static void begin_replace(void)
 
 static void replace_current(void)
 {
-	if (!replace_selection_valid()) { end_replace(); return; }
+	if (!match_selected()) { end_replace(); return; }
 	int length = (int)wcslen(replacing.text);
-	int delta = length-(replacing.end-replacing.start);
+	int delta = length-(finder.end-finder.start);
 	if (length || delta) {
 		edit(replacing.text,length,0);
-		if (doc.revision == replacing.revision) return;
+		if (doc.revision == finder.revision) return;
 	}
 	if (!--replacing.remaining) { end_replace(); return; }
 	FindRanges *r = replace_ranges();

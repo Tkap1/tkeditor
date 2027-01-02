@@ -393,6 +393,8 @@ Editing the query, browsing history and changing options update the count of non
 
 Find Next and Find Previous wrap around the file. The editor selects the match and centers its starting line vertically where possible. A zero-width regex match places the caret at the matching position. With no submitted search yet, F3 opens Find.
 
+The top right of the tab bar shows the selected match and total, such as `2/10`. F3 and Shift+F3 update the counter. Esc hides it. Changing the selection or editing the document also clears it.
+
 Click an option or use its shortcut. All three are off by default.
 
 | Option | Key | Effect |
@@ -410,6 +412,8 @@ Click an option or use its shortcut. All three are off by default.
 Each search starts in **This file**. Press **F6** or click the scope button to switch to **All files**. The workspace search includes unsaved edits in indexed tabs and follows the search exclusions.
 
 Press **Enter** to select the first match and start review. A reminder appears in the tab bar. **Up** and **Down** visit the previous and next remaining matches, wrapping across files. **Enter** replaces the selection and advances. Replaced text is excluded from this review. **Esc** stops early and keeps the edits. Review also ends after the last replacement or if you change the document selection yourself.
+
+The counter beside the review shortcuts counts only remaining matches across the selected files. Replacing the first of ten matches changes `1/10` to `1/9`. Replacing the last match wraps to the first remaining match.
 
 Each replacement is one undo step in its tab. Save each changed file when ready. The command name for remapping is `find_replace`.
 

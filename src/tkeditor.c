@@ -583,16 +583,26 @@ static int tab_size(void)
 	return max(1,min(21*gpu.cw,client_width/visible));
 }
 
-static int replace_banner(int width, BOOL draw)
+static int find_banner(int width, BOOL draw)
 {
-	const wchar_t *help = width >= 76*gpu.cw+2*pad ?
-		L"Find & Replace   Up previous   Down next   Enter replace   Esc exit" :
-		L"Replace  \x2191 Prev  \x2193 Next  Enter Apply  Esc Exit";
-	int cells = min((int)wcslen(help),max(0,(width-2*pad)/gpu.cw));
-	int x = max(0,width-cells*gpu.cw-2*pad);
+	if (!match_selected()) return width;
+	wchar_t count[24];
+	int digits = swprintf_s(count,_countof(count),L"%d/%d",finder.current,finder.total);
+	int available = max(0,(width-2*pad)/gpu.cw-digits-2);
+	const wchar_t *help = L"";
+	if (replacing.remaining) {
+		help = L"Find & Replace   Up previous   Down next   Enter replace   Esc exit";
+		if ((int)wcslen(help) > available) help = L"\x2191 Prev  \x2193 Next  Enter Apply  Esc Exit";
+		if ((int)wcslen(help) > available) help = L"\x2191 \x2193  Enter Apply  Esc Exit";
+		if ((int)wcslen(help) > available) help = L"";
+	}
+	int cells = (int)wcslen(help);
+	int offset = cells ? cells+2 : 0;
+	int x = max(0,width-(offset+digits)*gpu.cw-2*pad);
 	if (draw) {
 		draw_quad(x,0,width-x,tab_height(),ui.selection,0);
-		draw_label(ui.mask,x+pad,7,help,cells,ui.text,NULL);
+		if (cells) draw_label(ui.mask,x+pad,7,help,cells,ui.text,NULL);
+		draw_label(ui.mask,x+pad+offset*gpu.cw,7,count,digits,ui.text,NULL);
 	}
 	return x;
 }
@@ -896,7 +906,7 @@ static BOOL paint(int width, int height)
 	if (caret_row >= view+1 && pinned_header(caret_row,first) >= 0)
 		paint_function_header(width,origin,columns);
 	paint_tabs(width);
-	if (replacing.remaining) replace_banner(width,TRUE);
+	find_banner(width,TRUE);
 	if (palette) paint_palette(now,&moving);
 	animating = moving;
 	flush_batch();
@@ -1780,6 +1790,7 @@ static void command(int id)
 	case cmd_find: show_palette(find_palette); break;
 	case cmd_find_replace: show_palette(replace_palette); break;
 	case cmd_find_next: case cmd_find_previous:
+		end_replace();
 		if (finder.pattern) find_in_document(FALSE,id == cmd_find_previous);
 		else show_palette(find_palette);
 		break;
@@ -1916,6 +1927,7 @@ static void key_down(int key)
 	BOOL ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
 	switch (key) {
 	case VK_ESCAPE:
+		if (finder.current) { finder.current = 0; redraw(); }
 		if (!hint_key) hide_hints();
 		if (caret_count || snippet.count) {
 			single_cursor();
@@ -2095,7 +2107,7 @@ static LRESULT handle_message(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 			row = 0;
 		} else {
 			if (down && y < tab_height()) {
-				if (replacing.remaining && x >= replace_banner(client_width,FALSE)) return 0;
+				if (x >= find_banner(client_width,FALSE)) return 0;
 				int size = tab_size(), index = first_tab+x/size;
 				if (index < tab_count && (index-first_tab+1)*size <= client_width) activate_tab(index);
 				return 0;
@@ -2199,7 +2211,10 @@ static LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 	int cursor = doc.cursor;
 	unsigned long long revision = doc.revision;
 	LRESULT result = handle_message(hwnd,msg,w,l);
-	if (replacing.remaining && !replace_selection_valid()) end_replace();
+	if (finder.current && !match_selected()) {
+		end_replace();
+		finder.current = 0;
+	}
 	if (id != document_id || cursor != doc.cursor || revision != doc.revision)
 		record_position();
 	handling = FALSE;

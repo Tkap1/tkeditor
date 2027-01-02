@@ -33,6 +33,9 @@ static struct {
 	UINT options, active;
 	wchar_t **terms;
 	int count, index, matches;
+	int current, total, start, end;
+	UINT document;
+	unsigned long long revision;
 	FindRanges draft;
 	BOOL waiting, submit_pending;
 	URegularExpression *pattern, *counter;
@@ -40,6 +43,25 @@ static struct {
 } finder;
 
 static void update_find_count(void);
+static void begin_find(void);
+
+static BOOL match_selected(void)
+{
+	return finder.current && document_id == finder.document && doc.revision == finder.revision &&
+		doc.anchor == finder.start && doc.cursor == finder.end && !caret_count;
+}
+
+static void select_match(int a, int b, int current, int total)
+{
+	assert(current > 0 && current <= total);
+	finder.current = current;
+	finder.total = total;
+	finder.start = a;
+	finder.end = b;
+	finder.document = document_id;
+	finder.revision = doc.revision;
+	center_selection(a,b);
+}
 
 static void stop_find_count(void)
 {
@@ -207,7 +229,10 @@ static void continue_find_count(void)
 	}
 	if (U_FAILURE(status)) finder.message = L"Search exceeded regex limits";
 	stop_find_count();
-	if (finder.submit_pending) begin_replace();
+	if (finder.submit_pending) {
+		if (palette == replace_palette) begin_replace();
+		else begin_find();
+	}
 	redraw();
 }
 
@@ -243,33 +268,60 @@ static void find_in_document(BOOL first, BOOL backward)
 	uregex_setText(finder.pattern,doc.text,doc.length,&status);
 	int lo = min(doc.anchor,doc.cursor), hi = max(doc.anchor,doc.cursor);
 	int a = -1, b = -1;
-	if (backward) {
+	int current = 1, total = first ? finder.matches : finder.total;
+	if (!first && !match_selected()) {
+		// After edits or manual movement, recover the rank and total in one pass.
+		FindRange wrap = {0};
 		int start, end;
+		current = total = 0;
 		while (next_find_match(&start,&end,&status)) {
-			// With no earlier match, continue to the last one for wraparound.
-			if (a >= 0 && a < lo && b <= lo && (start >= lo || end > lo)) break;
+			++total;
+			if (backward || total == 1) wrap = (FindRange){start,end};
+			if (backward) {
+				if (start >= lo || end > lo) continue;
+			} else if (current || start < hi || (lo == hi && end == hi)) continue;
 			a = start;
 			b = end;
+			current = total;
 		}
+		if (!current && total) {
+			current = backward ? total : 1;
+			a = wrap.start;
+			b = wrap.end;
+		}
+	} else if (backward) {
+		current = finder.current == 1 ? total : finder.current-1;
+		for (int i = 0; i < current; ++i)
+			if (!next_find_match(&a,&b,&status)) { a = -1; break; }
 	} else {
-		if (!first && hi) uregex_reset(finder.pattern,hi,&status);
+		if (!first && finder.current < total) current = finder.current+1;
+		if (current != 1 && hi) uregex_reset(finder.pattern,hi,&status);
 		BOOL found = next_find_match(&a,&b,&status);
 		// Skip a zero-width match at the caret, but allow a nonempty
 		// match there after typing over the previous selection.
-		if (!first && found && lo == hi && a == hi && b == hi)
+		if (current != 1 && found && lo == hi && a == hi && b == hi)
 			found = next_find_match(&a,&b,&status);
 		if (!first && !found && U_SUCCESS(status)) {
+			current = 1;
 			uregex_reset(finder.pattern,0,&status);
 			next_find_match(&a,&b,&status);
 		}
 	}
 	detach_text(finder.pattern);
 	if (U_FAILURE(status) || a < 0) {
+		finder.current = 0;
 		if (!palette) show_palette(find_palette);
 		finder.message = U_FAILURE(status) ? L"Search exceeded regex limits" : L"0 matches";
 		redraw();
 		return;
 	}
 	if (palette) close_palette();
-	center_selection(a,b);
+	select_match(a,b,current,total);
+}
+
+static void begin_find(void)
+{
+	if (finder.counter) { finder.submit_pending = TRUE; return; }
+	finder.submit_pending = FALSE;
+	if (!finder.message && submit_find()) find_in_document(TRUE,FALSE);
 }
